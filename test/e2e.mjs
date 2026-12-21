@@ -37,6 +37,8 @@ await new Promise((r) => server.listen(HTTP_PORT, '127.0.0.1', r));
 
 /* ---------------- 启动 ---------------- */
 const { ctx, sw } = await launchWithExtension();
+// 验证「复制」真的进了剪贴板
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${HTTP_PORT}` });
 
 let exitCode = 0;
 try {
@@ -366,6 +368,89 @@ try {
   });
   check('刷新页面：评论仍能按锚点找回', afterReload.markers === 1 && afterReload.cnt === '1', JSON.stringify(afterReload));
 
+  /* --- 12.5 归档 / 历史：仅复制 / 复制全部并归档 / 归档 --- */
+  await page.locator('.sc-ctl [data-act=panel]').click();
+  await sleep(300);
+  const foot = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    const vis = (sel) => { const b = s.querySelector(sel); return b && getComputedStyle(b).display !== 'none' ? b.innerText.trim() : null; };
+    return {
+      copy: vis('#scCmtCopyAll'), copyArchive: vis('#scCmtCopyArchive'), archive: vis('#scCmtArchive'),
+      clear: vis('#scCmtClear'), clearArch: vis('#scCmtClearArch'),
+    };
+  });
+  check('评论栏底部：仅复制 / 复制全部并归档 / 归档 / 清空本页（「清空历史」只在历史 tab 显示）',
+    foot.copy === '仅复制' && foot.copyArchive === '复制全部并归档' && foot.archive === '归档'
+    && foot.clear === '清空本页' && foot.clearArch === null, JSON.stringify(foot));
+
+  const readArchives = () => sw.evaluate(async () => {
+    const r = await chrome.storage.local.get(['selc:v1']);
+    return r['selc:v1']?.archives || [];
+  });
+  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+
+  await page.locator('#scCmtArchive').click();
+  await sleep(250);
+  const arch1 = await readArchives();
+  check('「归档」：存储里多一条归档（含按复制口径生成的全文）',
+    arch1.length === 1 && arch1[0].count === 1 && arch1[0].scope === 'page'
+    && /【评论】/.test(arch1[0].text || '') && /发送意向单/.test(arch1[0].text || ''),
+    JSON.stringify(arch1[0] && { count: arch1[0].count, scope: arch1[0].scope, len: arch1[0].text.length }));
+
+  await page.locator('#scCmtCopyAll').click();
+  await sleep(250);
+  const clip1 = await readClipboard();
+  const arch2 = await readArchives();
+  check('「仅复制」：剪贴板拿到带上下文的全文，但不新增归档',
+    /【评论】/.test(clip1) && /发送意向单/.test(clip1) && arch2.length === 1,
+    `clipLen=${clip1.length} archives=${arch2.length}`);
+
+  await page.locator('#scCmtCopyArchive').click();
+  await sleep(250);
+  const clip2 = await readClipboard();
+  const arch3 = await readArchives();
+  check('「复制全部并归档」：既复制又归档（归档数 1 → 2）',
+    /【评论】/.test(clip2) && arch3.length === 2, `clipLen=${clip2.length} archives=${arch3.length}`);
+
+  await page.locator('.sc-tabs button[data-tab=arch]').click();
+  await sleep(250);
+  const hist = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    const p = s.querySelector('.sc-panel');
+    const first = p.querySelector('.sc-arch');
+    const vis = (el) => el && getComputedStyle(el).display !== 'none';
+    return {
+      badge: p.querySelector('#scArchCount')?.textContent,
+      archives: p.querySelectorAll('.sc-arch').length,
+      text: first?.querySelector('.sc-arch-t')?.textContent || '',
+      anchorHidden: !vis(p.querySelector('#scCmtAnchor')),
+      inputHidden: !vis(p.querySelector('.sc-input')),
+      clearArchShown: vis(p.querySelector('#scCmtClearArch')),
+      copyHidden: !vis(p.querySelector('#scCmtCopyAll')),
+    };
+  });
+  check('历史 tab：列出 2 条归档，每条带文本文档全文',
+    hist.archives === 2 && hist.badge === '2' && /【评论】/.test(hist.text),
+    JSON.stringify({ archives: hist.archives, badge: hist.badge }));
+  check('历史 tab：隐藏锚点 / 输入框，底部只剩「清空历史」',
+    hist.anchorHidden && hist.inputHidden && hist.clearArchShown && hist.copyHidden, JSON.stringify(hist));
+
+  await page.locator('.sc-arch [data-act=acp]').first().click();
+  await sleep(250);
+  const clip3 = await readClipboard();
+  check('历史里「复制」一条归档：拿到该次归档的全文', /【评论】/.test(clip3), `clipLen=${clip3.length}`);
+
+  await page.locator('.sc-arch [data-act=adel]').first().click();
+  await sleep(250);
+  const arch4 = await readArchives();
+  check('历史里「删除」：归档少一条', arch4.length === 1, `archives=${arch4.length}`);
+
+  // 回到「当前页」tab 并收起面板，衔接下一段
+  await page.locator('.sc-tabs button[data-tab=cur]').click();
+  await sleep(200);
+  await page.locator('.sc-ctl [data-act=panel]').click();
+  await sleep(200);
+
   /* --- 13. 评论栏「清空」跟着 tab 走：当前页 → 清空本页；全部 → 清空全部 --- */
   await sw.evaluate(async () => {
     const r = await chrome.storage.local.get(['selc:v1']);
@@ -406,6 +491,16 @@ try {
   check('「全部」tab 下清空：连其它页面的评论一起清掉',
     afterClearAll === 0 && afterClearUi.markers === 0 && afterClearUi.items === 0,
     JSON.stringify({ stored: afterClearAll, ...afterClearUi }));
+
+  const archAfterClear = await readArchives();
+  check('清空评论不影响历史归档（归档仍在）', archAfterClear.length === 1, `archives=${archAfterClear.length}`);
+
+  await page.locator('.sc-tabs button[data-tab=arch]').click();
+  await sleep(200);
+  await page.locator('#scCmtClearArch').click();
+  await sleep(250);
+  const archFinal = await readArchives();
+  check('历史 tab 的「清空历史」：归档清零', archFinal.length === 0, `archives=${archFinal.length}`);
 } catch (e) {
   console.error('💥 测试异常：', e);
   exitCode = 1;

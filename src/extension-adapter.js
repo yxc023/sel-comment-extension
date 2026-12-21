@@ -9,6 +9,14 @@
 
   var KEY = 'selc:v1';
 
+  /* 存储结构：{ comments: [...], archives: [...], updatedAt } */
+  function pack(v) {
+    return {
+      comments: (v && Array.isArray(v.comments)) ? v.comments.slice() : [],
+      archives: (v && Array.isArray(v.archives)) ? v.archives.slice() : []
+    };
+  }
+
   window.__SELC_ADAPTER__ = {
     guardKey: '__SELC_EXT__',            // 重复注入守卫：background 是幂等注入
     hostId: 'selc-ext-host',
@@ -16,17 +24,21 @@
     config: {},
 
     loadStore: function (cb) {
-      if (!chrome || !chrome.storage || !chrome.storage.local) { cb([]); return; }
+      if (!chrome || !chrome.storage || !chrome.storage.local) { cb(pack(null)); return; }
       chrome.storage.local.get([KEY], function (res) {
-        var v = res && res[KEY];
-        cb((v && Array.isArray(v.comments)) ? v.comments.slice() : []);
+        cb(pack(res && res[KEY]));
       });
     },
 
-    saveStore: function (list) {
+    saveStore: function (data) {
       if (!chrome || !chrome.storage || !chrome.storage.local) return;
+      data = data || {};
       var o = {};
-      o[KEY] = { comments: list, updatedAt: Date.now() };
+      o[KEY] = {
+        comments: Array.isArray(data.comments) ? data.comments : [],
+        archives: Array.isArray(data.archives) ? data.archives : [],
+        updatedAt: Date.now()
+      };
       chrome.storage.local.set(o);
     },
 
@@ -36,8 +48,7 @@
             typeof chrome.storage.onChanged.addEventListener === 'function') {
           chrome.storage.onChanged.addEventListener(function (changes, area) {
             if (area !== 'local' || !changes[KEY]) return;
-            var v = changes[KEY].newValue;
-            fn((v && Array.isArray(v.comments)) ? v.comments.slice() : []);
+            fn(pack(changes[KEY].newValue));
           });
         }
       } catch (e) { /* 拿不到事件就用不上跨 tab 同步，不影响本页 */ }

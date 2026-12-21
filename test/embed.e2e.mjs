@@ -133,6 +133,81 @@ try {
   await page.screenshot({ path: join(ROOT, 'test/screenshot-embed.png') });
   check('截图已保存 test/screenshot-embed.png', true);
 
+  /* --- 5.5 归档 / 历史（localStorage：KEY 存评论，KEY:archives 存归档） --- */
+  const ARCH_KEY = 'selc-embed-test:archives';
+  const foot = await page.evaluate((sh) => {
+    const p = eval(sh)?.querySelector('.sc-panel');
+    const vis = (sel) => { const b = p.querySelector(sel); return b && getComputedStyle(b).display !== 'none' ? b.innerText.trim() : null; };
+    return { copy: vis('#scCmtCopyAll'), copyArchive: vis('#scCmtCopyArchive'), archive: vis('#scCmtArchive'), clearArch: vis('#scCmtClearArch') };
+  }, SH);
+  check('底部：仅复制 / 复制全部并归档 / 归档（「清空历史」只在历史 tab 显示）',
+    foot.copy === '仅复制' && foot.copyArchive === '复制全部并归档' && foot.archive === '归档' && foot.clearArch === null,
+    JSON.stringify(foot));
+
+  // 内嵌版跟页面同世界：直接 stub 剪贴板拿复制内容
+  await page.evaluate(() => {
+    window.__copied = '';
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } });
+    } catch (e) { /* ignore */ }
+  });
+  const readArch = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k) || '[]'), ARCH_KEY);
+
+  await page.locator('#scCmtArchive').click();
+  await sleep(200);
+  const a1 = await readArch();
+  check('「归档」：localStorage 多一条归档（复制口径全文）',
+    a1.length === 1 && a1[0].count === 1 && a1[0].scope === 'page' && /【评论】/.test(a1[0].text || ''),
+    JSON.stringify({ n: a1.length, scope: a1[0]?.scope }));
+
+  await page.locator('#scCmtCopyAll').click();
+  await sleep(200);
+  const copied1 = await page.evaluate(() => window.__copied);
+  const a2 = await readArch();
+  check('「仅复制」：复制出全文、不新增归档', /【评论】/.test(copied1) && a2.length === 1,
+    `clipLen=${copied1.length} archives=${a2.length}`);
+
+  await page.locator('#scCmtCopyArchive').click();
+  await sleep(200);
+  const copied2 = await page.evaluate(() => window.__copied);
+  const a3 = await readArch();
+  check('「复制全部并归档」：复制 + 归档（1 → 2）', /【评论】/.test(copied2) && a3.length === 2,
+    `clipLen=${copied2.length} archives=${a3.length}`);
+
+  await page.locator('.sc-tabs button[data-tab=arch]').click();
+  await sleep(200);
+  const hist = await page.evaluate((sh) => {
+    const p = eval(sh).querySelector('.sc-panel');
+    const first = p.querySelector('.sc-arch');
+    const vis = (el) => el && getComputedStyle(el).display !== 'none';
+    return {
+      archives: p.querySelectorAll('.sc-arch').length,
+      text: first?.querySelector('.sc-arch-t')?.textContent || '',
+      badge: p.querySelector('#scArchCount')?.textContent,
+      inputHidden: !vis(p.querySelector('.sc-input')),
+      clearArchShown: vis(p.querySelector('#scCmtClearArch')),
+    };
+  }, SH);
+  check('历史 tab：2 条归档 + 文本全文，输入区隐藏，底部是「清空历史」',
+    hist.archives === 2 && hist.badge === '2' && /【评论】/.test(hist.text) && hist.inputHidden && hist.clearArchShown,
+    JSON.stringify(hist));
+
+  await page.screenshot({ path: join(ROOT, 'test/screenshot-archive.png') });
+  check('历史 tab 截图已保存 test/screenshot-archive.png', true);
+
+  await page.locator('.sc-arch [data-act=acp]').first().click();
+  await sleep(150);
+  const copiedArch = await page.evaluate(() => window.__copied);
+  check('历史里「复制」一条归档：拿到归档全文', /【评论】/.test(copiedArch), `clipLen=${copiedArch.length}`);
+
+  await page.locator('.sc-arch [data-act=adel]').first().click();
+  await sleep(200);
+  const a4 = await readArch();
+  check('历史里「删除」：归档少一条', a4.length === 1, `archives=${a4.length}`);
+
+  await page.locator('.sc-tabs button[data-tab=cur]').click();
+  await sleep(150);
+
   /* --- 6. 划词 toolbar --- */
   await page.evaluate(() => {
     const p = document.querySelector('#card-1 p');

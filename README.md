@@ -22,6 +22,7 @@
 - 💬 **划词评论**：拖选任意文字 → 浮出「复制 / 评论」工具条
 - 📍 **锚点分级**：`data-anchor`（页面可显式标注的业务锚点）→ `data-selc-m` 标记 → `cssPath` → 失效明说（不会乱指位置）
 - 🗂 **按页面归档**：评论存 `chrome.storage.local`，按完整 URL 分组，跨站跨页、清缓存不丢
+- 📦 **评审轮次归档（历史）**：`仅复制` / `复制全部并归档` / `归档` 三个动作；每次归档把这一批评论按「复制全部」的文本口径存成一条**文本文档**，进「历史」tab 可逐条查看 / 复制 / 删除 —— 一轮评论 → 复制给 AI/领导 → 清空本页 → 开下一轮，每轮都留档
 - 📋 **带上下文复制**：复制出来的文本自带页面 / 链接 / 元素 / path / 摘录 / 评论
 - 🛡 **零准入**：只申请 `activeTab` + `scripting` + `storage`，**不申请 `<all_urls>`**，装上不会自动跑在任何页面
 - 🧩 **样式隔离**：UI 全在 Shadow DOM 里，页面 CSS 进不来，我们也不污染页面（两类页面级 `!important` 都兜住了）
@@ -48,7 +49,7 @@
 | 提交评论 | 元素旁出现 💬 图标（多条带计数），点开就是就地评论卡：定位 / 复制 / 删除 |
 | 👁 图标 | 显示 / 隐藏评论图标 |
 | ⇕ 展开全部 | 一次展开 / 收起所有评论卡 |
-| 💬 评论栏 | 右侧抽屉：当前页 / 全部、定位 / 复制 / 删除、复制全部；底部清空按钮跟着 tab 走 —— 「当前页」= 清空本页，「全部」= 清空全部 |
+| 💬 评论栏 | 右侧抽屉：**当前页 / 全部 / 历史** 三个 tab、定位 / 复制 / 删除；底部按钮跟着 tab 走 —— 评论 tab 是「仅复制 / 复制全部并归档 / 归档 / 清空（本页或全部）」，历史 tab 是「清空历史」 |
 | `Esc` | 退出选择模式 / 关评论卡 / 关面板 / 收起选区工具条 —— **只在我们真的消费时才拦**，不泄露给页面 |
 | ✕ | 关闭插件（当前 tab）；评论仍保存在存储里 |
 
@@ -102,12 +103,36 @@ SelComment.openPanel() / closePanel() / togglePanel()
 SelComment.setIconsVisible(true|false)     // 显示 / 隐藏图标
 SelComment.setExpandAll(true|false)        // 展开 / 收起全部评论卡
 SelComment.getComments() / getCurrentComments()
-SelComment.clearCurrent()                  // 清空当前页
+SelComment.getArchives()                   // 历史归档（[{ id, createdAt, page, scope, count, text }]）
+SelComment.archiveCurrent()                // 归档当前列表（按复制口径生成文本并存一条，返回记录）
+SelComment.clearCurrent()                  // 清空当前页评论（不动归档）
 SelComment.commentToText(comment)          // 评论 → 带上下文的文本
 SelComment.config                          // 当前生效的配置
 ```
 
 > 内嵌版 = 同一份核心代码，只是把存储换成 `localStorage`、页面标识换成可配置的 `route()` / `title()`。
+
+## 评审轮次：复制 / 归档 / 历史
+
+典型的评审工作流：一个页面留一批评论 → 复制给 AI / 领导改 → 清空本页 → 下一轮。为了每轮都查得到，评论栏底部有三个动作：
+
+| 按钮 | 做了什么 |
+|---|---|
+| **仅复制** | 把当前列表（当前页 / 全部，跟 tab 走）按「复制全部」的文本口径复制到剪贴板，**不归档** |
+| **复制全部并归档** | 复制 + 归档，一个动作做完 |
+| **归档** | 只归档，不复制（归档文本 = 和「复制全部」完全相同的口径：每条带 `【页面】【链接】【元素】【path】【摘录】【评论】`，多条用 `──────────` 分隔） |
+
+归档存进「**历史**」tab（评论区右上第三个小标签，带条数徽标）：
+
+- 每条归档显示：时间、条数、范围（本页 / 全部）、页面标题，以及**归档当时的文本全文**（等宽 `pre`，可滚动）
+- 可对单条归档 **复制 / 删除**；历史 tab 底部有 **清空历史**
+- 「清空本页 / 清空全部」只清评论，**不动历史归档**；归档里保留的是当时的快照，之后清理评论不影响它
+
+存储位置：
+
+- 插件版：`chrome.storage.local` 的 `selc:v1` → `{ comments: [...], archives: [...], updatedAt }`
+- 内嵌版：`localStorage[storageKey]` 存评论数组；归档存 `localStorage[storageKey + ':archives']`（如 `sel-comment-v1:archives`）
+- 一条归档：`{ id, createdAt, route, page, scope: 'page' | 'all', count, text }`
 
 ## 评论状态下如何屏蔽页面交互（借鉴的业界做法）
 
@@ -163,7 +188,7 @@ SelComment.config                          // 当前生效的配置
 |---|---|
 | `activeTab` | 点图标 / 快捷键时才临时拿到当前 tab 的注入权 —— 不申请任何宿主权限 |
 | `scripting` | 注入 `content.js` |
-| `storage` | 评论（`local`，key `selc:v1`）+ 每个 tab 的开关态（`session`） |
+| `storage` | 评论 + 历史归档（`local`，key `selc:v1`）+ 每个 tab 的开关态（`session`） |
 
 - 评论**只在本机**，没有网络请求、不上传、不收集账号（也不猜「是谁写的」）；
 - 页面侧留下的痕迹：宿主 `#selc-ext-host`（内嵌版是 `#selc-host`，0×0，z-index 最大）、`html[data-selc-picker]` / `html[data-selc-block]` 属性、被选元素上的 `data-selc-m` 属性；**关闭时 host / 页面样式 / 拾取属性全部撤掉**。
@@ -187,8 +212,8 @@ sel-comment-extension/
 ├── test/
 │   ├── package.json          #   只依赖 playwright-core
 │   ├── helper.mjs            #   找 Chrome for Testing + 启动带插件 / 不带插件的上下文
-│   ├── e2e.mjs               #   插件 E2E（39 项断言）
-│   ├── embed.e2e.mjs         #   内嵌版 E2E（19 项断言）
+│   ├── e2e.mjs               #   插件 E2E（49 项断言）
+│   ├── embed.e2e.mjs         #   内嵌版 E2E（28 项断言）
 │   ├── smoke-real.mjs        #   任意 URL 的烟雾脚本
 │   ├── fixture.html          #   插件测试页
 │   ├── embed-fixture.html    #   内嵌版测试页（带「恶意 CSS」验证隔离）
@@ -201,7 +226,7 @@ sel-comment-extension/
 ```bash
 npm run build      # src/ → extension/content.js + embed/sel-comment.js（改完 src 必跑）
 cd test && npm i   # 第一次
-npm test           # 插件 E2E(39) + 内嵌版 E2E(19)
+npm test           # 插件 E2E(49) + 内嵌版 E2E(28)
 ```
 
 ## 验证
@@ -210,11 +235,11 @@ npm test           # 插件 E2E(39) + 内嵌版 E2E(19)
 
 ```bash
 cd test && npm i
-node e2e.mjs         # 插件版 39/39
-node embed.e2e.mjs   # 内嵌版 19/19
+node e2e.mjs         # 插件版 49/49
+node embed.e2e.mjs   # 内嵌版 28/28
 ```
 
-#### 插件版（39 项）
+#### 插件版（49 项）
 
 用 `playwright-core` 起真实 Chrome（`launchPersistentContext` + `--load-extension`，headless），
 真实鼠标事件点选元素、真实敲字提交。覆盖：
@@ -231,13 +256,14 @@ node embed.e2e.mjs   # 内嵌版 19/19
 | 交互屏蔽 | 选择模式点页面按钮：页面 click 不触发、直接弹评论卡；写评论时点页面按钮无效、键盘不漏给页面；`Esc` 只关我们这层不关页面弹层（拾取态 / 评论卡两种都测） |
 | 原生 dialog | `showModal()` 后 host 自动搬进 dialog；能拾取 dialog 里的元素且 dialog 不被关；`Esc` 只关评论卡不关 dialog；dialog 关闭后 host 搬回 body |
 | 事件重放 | 点控制条时页面 `document` 捕获阶段的 click 监听一条也收不到，但控制条自己照常切换 |
-| 清空范围 | 「当前页」tab 按钮文案是清空本页；切到「全部」变成清空全部，点了连其它页面的评论一起清掉 |
+| 清空范围 | 「当前页」tab 按钮文案是清空本页；切到「全部」变成清空全部，点了连其它页面的评论一起清掉；清空不影响历史归档 |
+| 归档 / 历史 | 底部三动作（仅复制 / 复制全部并归档 / 归档）文案；「归档」进存储（count/scope/文本口径）；「仅复制」进剪贴板且不新增归档；「复制全部并归档」两者都做；历史 tab 列出条目 + 文本全文、隐藏锚点/输入框、底部换「清空历史」；历史里复制/删除；「清空历史」清零 |
 | 关闭 | host / 注入样式 / 拾取属性全撤干净；角标清空 |
 | 重开 + 刷新 | 评论从存储恢复、图标重新出现（锚点能找回） |
 
 截图：`test/screenshot.png`。
 
-#### 内嵌版（19 项）
+#### 内嵌版（28 项）
 
 | 阶段 | 断言 |
 |---|---|
@@ -246,6 +272,7 @@ node embed.e2e.mjs   # 内嵌版 19/19
 | 点选 / 提交 | 选择模式 → hover 标签 → 点选弹评论卡 → 提交出现 💬 图标、计数 = 1 |
 | 存储 | 写进 `localStorage[storageKey]`（裸数组）；字段齐（`route/page/label/path/mark/anchor/quote/text`）；`data-anchor` 被记进锚点 |
 | 面板 / 划词 | 评论栏列出 1 条；划选浮出 toolbar |
+| 归档 / 历史 | 三动作文案；「归档」写 `localStorage[storageKey:archives]`；「仅复制」不新增归档；「复制全部并归档」两者都做；历史 tab 列出 2 条 + 文本全文 + 隐藏输入区 + 「清空历史」；历史里复制 / 删除 |
 | exclude | `.no-comment` 里的按钮点不出评论卡 |
 | 刷新 / 生命周期 | 刷新后恢复；`destroy()` 撤干净、`init()` 能重挂 |
 | 路由 | hash 变化视为另一页（该页 0 条） |

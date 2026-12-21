@@ -27,6 +27,7 @@
   if (!CFG.title && typeof CFG.pageLabel === 'function') CFG.title = CFG.pageLabel;
 
   var KEY = CFG.storageKey;
+  var ARCH_KEY = KEY + ':archives';   // 历史归档单独一个 key（评论保持裸数组，向后兼容）
 
   function normalize(v) {
     if (Array.isArray(v)) return v;
@@ -36,6 +37,18 @@
 
   function readKey(k) {
     try { return normalize(JSON.parse(localStorage.getItem(k) || 'null')); } catch (e) { return null; }
+  }
+
+  function readAll() {
+    var list = readKey(KEY);
+    if (!list || !list.length) {
+      for (var i = 0; i < (CFG.legacyKeys || []).length; i++) {
+        var old = readKey(CFG.legacyKeys[i]);
+        if (old && old.length) { list = old; break; }
+      }
+    }
+    var arch = readKey(ARCH_KEY);
+    return { comments: list || [], archives: Array.isArray(arch) ? arch : [] };
   }
 
   window.__SELC_ADAPTER__ = {
@@ -48,24 +61,23 @@
     title: typeof CFG.title === 'function' ? CFG.title : null,
 
     loadStore: function (cb) {
-      var list = readKey(KEY);
-      if (!list || !list.length) {
-        for (var i = 0; i < (CFG.legacyKeys || []).length; i++) {
-          var old = readKey(CFG.legacyKeys[i]);
-          if (old && old.length) { list = old; break; }
-        }
-      }
-      cb(list || []);
+      cb(readAll());
     },
 
-    saveStore: function (list) {
-      try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* 容量满忽略 */ }
+    saveStore: function (data) {
+      data = data || {};
+      try {
+        localStorage.setItem(KEY, JSON.stringify(data.comments || []));
+        var a = data.archives || [];
+        if (a.length) localStorage.setItem(ARCH_KEY, JSON.stringify(a));
+        else localStorage.removeItem(ARCH_KEY);
+      } catch (e) { /* 容量满忽略 */ }
     },
 
     onStoreChange: function (fn) {
       window.addEventListener('storage', function (e) {
-        if (e.key !== KEY) return;
-        fn(readKey(KEY) || []);
+        if (e.key !== KEY && e.key !== ARCH_KEY) return;
+        fn(readAll());
       });
     },
 
@@ -85,6 +97,8 @@
         setExpandAll: api.setExpandAll,
         getComments: api.getComments,
         getCurrentComments: api.getCurrentComments,
+        getArchives: api.getArchives,
+        archiveCurrent: api.archiveCurrent,
         clearCurrent: api.clearCurrent,
         commentToText: api.commentToText,
         config: CFG

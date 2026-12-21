@@ -28,6 +28,7 @@
   if (!CFG.title && typeof CFG.pageLabel === 'function') CFG.title = CFG.pageLabel;
 
   var KEY = CFG.storageKey;
+  var ARCH_KEY = KEY + ':archives';   // 历史归档单独一个 key（评论保持裸数组，向后兼容）
 
   function normalize(v) {
     if (Array.isArray(v)) return v;
@@ -37,6 +38,18 @@
 
   function readKey(k) {
     try { return normalize(JSON.parse(localStorage.getItem(k) || 'null')); } catch (e) { return null; }
+  }
+
+  function readAll() {
+    var list = readKey(KEY);
+    if (!list || !list.length) {
+      for (var i = 0; i < (CFG.legacyKeys || []).length; i++) {
+        var old = readKey(CFG.legacyKeys[i]);
+        if (old && old.length) { list = old; break; }
+      }
+    }
+    var arch = readKey(ARCH_KEY);
+    return { comments: list || [], archives: Array.isArray(arch) ? arch : [] };
   }
 
   window.__SELC_ADAPTER__ = {
@@ -49,24 +62,23 @@
     title: typeof CFG.title === 'function' ? CFG.title : null,
 
     loadStore: function (cb) {
-      var list = readKey(KEY);
-      if (!list || !list.length) {
-        for (var i = 0; i < (CFG.legacyKeys || []).length; i++) {
-          var old = readKey(CFG.legacyKeys[i]);
-          if (old && old.length) { list = old; break; }
-        }
-      }
-      cb(list || []);
+      cb(readAll());
     },
 
-    saveStore: function (list) {
-      try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* 容量满忽略 */ }
+    saveStore: function (data) {
+      data = data || {};
+      try {
+        localStorage.setItem(KEY, JSON.stringify(data.comments || []));
+        var a = data.archives || [];
+        if (a.length) localStorage.setItem(ARCH_KEY, JSON.stringify(a));
+        else localStorage.removeItem(ARCH_KEY);
+      } catch (e) { /* 容量满忽略 */ }
     },
 
     onStoreChange: function (fn) {
       window.addEventListener('storage', function (e) {
-        if (e.key !== KEY) return;
-        fn(readKey(KEY) || []);
+        if (e.key !== KEY && e.key !== ARCH_KEY) return;
+        fn(readAll());
       });
     },
 
@@ -86,6 +98,8 @@
         setExpandAll: api.setExpandAll,
         getComments: api.getComments,
         getCurrentComments: api.getCurrentComments,
+        getArchives: api.getArchives,
+        archiveCurrent: api.archiveCurrent,
         clearCurrent: api.clearCurrent,
         commentToText: api.commentToText,
         config: CFG
@@ -217,6 +231,10 @@
     '.sc-tabs{display:flex;gap:4px;margin:11px 0 7px;border-bottom:1px solid #f0f0f0}',
     '.sc-tabs button{border:0;background:transparent;padding:5px 9px;font-size:12px;color:#9ca3af;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}',
     '.sc-tabs button.on{color:#2563eb;border-bottom-color:#2563eb;font-weight:600}',
+    '.sc-tabs button i{font-style:normal;background:#cbd5e1;color:#fff;border-radius:7px;padding:0 4px;font-size:9.5px;margin-left:3px}',
+    '.sc-arch{border:1px solid #f0f0f0;border-radius:7px;padding:9px 10px;margin-bottom:8px;background:#fff}',
+    '.sc-arch-h{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#9ca3af}',
+    '.sc-arch-t{margin:6px 0 0;padding:7px 8px;background:#fafbfc;border:1px solid #f0f0f0;border-radius:5px;max-height:160px;overflow:auto;font-size:10.5px;line-height:1.65;color:#374151;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}',
     '.sc-item{border:1px solid #f0f0f0;border-radius:7px;padding:9px 10px;margin-bottom:8px;background:#fff}',
     '.sc-item-h{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#9ca3af}',
     '.sc-item-w{font-size:10.5px;color:#2563eb;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
@@ -227,7 +245,7 @@
     '.sc-item-f a:hover{color:#2563eb;text-decoration:underline}',
     '.sc-item-f a[data-act=del]:hover{color:#dc2626}',
     '.sc-empty{text-align:center;color:#9ca3af;font-size:12px;padding:22px 0;line-height:1.8}',
-    '.sc-ft{flex:0 0 auto;border-top:1px solid #f0f0f0;padding:8px 12px;display:flex;gap:10px}',
+    '.sc-ft{flex:0 0 auto;border-top:1px solid #f0f0f0;padding:8px 12px;display:flex;gap:10px;flex-wrap:wrap;row-gap:6px}',
     '.sc-ft button{border:0;background:transparent;font-size:11.5px;color:#9ca3af;cursor:pointer;padding:0}',
     '.sc-ft button:hover{color:#2563eb;text-decoration:underline}',
     '.sc-toast{position:absolute;left:50%;bottom:74px;transform:translateX(-50%) translateY(10px);background:rgba(30,34,40,.92);color:#fff;font-size:12.5px;padding:7px 14px;border-radius:6px;opacity:0;pointer-events:none;transition:.18s;z-index:120;white-space:nowrap}',
@@ -246,6 +264,7 @@
   /* ============================== 状态 ============================== */
   var mounted = false;
   var comments = [];        // 全部评论（扁平数组）
+  var archives = [];        // 历史归档（每次「归档 / 复制全部并归档」一条，text 是复制口径的全文）
   var loaded = false;
   var route = '';
   var pageTitle = '';
@@ -316,15 +335,18 @@
   }
 
   /* ============================== 存储（交给适配器） ============================== */
+  /* 适配器存的是 { comments: [...], archives: [...] } 两份数据 */
   function loadStore(cb) {
-    A.loadStore(function (list) {
-      comments = Array.isArray(list) ? list : [];
+    A.loadStore(function (data) {
+      var d = data || {};
+      comments = Array.isArray(d.comments) ? d.comments : [];
+      archives = Array.isArray(d.archives) ? d.archives : [];
       loaded = true;
       cb();
     });
   }
   function saveStore() {
-    A.saveStore(comments);
+    A.saveStore({ comments: comments, archives: archives });
   }
 
   /* ============================== 页面信息（适配器可覆盖） ============================== */
@@ -1002,25 +1024,30 @@
     panel = document.createElement('aside');
     panel.className = 'sc-panel';
     panel.innerHTML =
-      '<div class="sc-hd"><div class="sc-hd-t">评论 <b id="scCmtCount">0</b></div>' +
+      '<div class="sc-hd"><div class="sc-hd-t"><span id="scCmtTitle">评论</span> <b id="scCmtCount">0</b></div>' +
       '<div class="sc-hd-a"><button id="scCmtFold" title="折叠（Esc）">›</button></div></div>' +
       '<div class="sc-body">' +
       '<div id="scCmtAnchor"></div>' +
       '<div class="sc-input"><textarea id="scCmtText" placeholder="写点什么…（⌘ / Ctrl + Enter 提交）"></textarea>' +
       '<div class="sc-input-f"><span class="sc-hint" id="scCmtHint"></span><button id="scCmtSend">提交</button></div></div>' +
-      '<div class="sc-tabs"><button data-tab="cur" class="on">当前页</button><button data-tab="all">全部</button></div>' +
+      '<div class="sc-tabs"><button data-tab="cur" class="on">当前页</button><button data-tab="all">全部</button>' +
+      '<button data-tab="arch" title="历史归档（每次归档一条）">历史<i id="scArchCount"></i></button></div>' +
       '<div id="scCmtList"></div></div>' +
-      '<div class="sc-ft"><button id="scCmtCopyAll">复制全部</button><button id="scCmtClear">清空本页</button></div>';
+      '<div class="sc-ft">' +
+        '<button id="scCmtCopyAll" title="只复制，不归档">仅复制</button>' +
+        '<button id="scCmtCopyArchive" title="复制这一批评论，同时在「历史」里归档一份">复制全部并归档</button>' +
+        '<button id="scCmtArchive" title="只归档（按「复制全部」的口径生成文本），不复制">归档</button>' +
+        '<button id="scCmtClear" title="清空当前列表的评论">清空本页</button>' +
+        '<button id="scCmtClearArch" title="清空所有历史归档">清空历史</button>' +
+      '</div>';
     root.appendChild(panel);
 
     panel.querySelector('#scCmtFold').onclick = closePanel;
     panel.querySelector('#scCmtSend').onclick = submitPanel;
-    panel.querySelector('#scCmtCopyAll').onclick = function () {
-      var items = visibleList();
-      if (!items.length) { toast('没有可复制的评论'); return; }
-      copyText(items.map(commentToText).join('\n──────────\n'));
-      toast('已复制 ' + items.length + ' 条评论（含上下文）');
-    };
+    panel.querySelector('#scCmtCopyAll').onclick = copyAllOnly;
+    panel.querySelector('#scCmtCopyArchive').onclick = copyAllAndArchive;
+    panel.querySelector('#scCmtArchive').onclick = archiveOnly;
+    panel.querySelector('#scCmtClearArch').onclick = clearArchives;
     /* 清空的范围跟着当前 tab：当前页 = 只清本页；全部 = 清掉所有页面的评论 */
     panel.querySelector('#scCmtClear').onclick = function () {
       if (curTab === 'all') {
@@ -1054,37 +1081,152 @@
     ta.addEventListener('mouseup', function (e) { e.stopPropagation(); });
   }
 
+  /* ============================== 复制 / 归档 ============================== */
   function visibleList() {
     var arr = (curTab === 'all') ? comments.slice()
       : comments.filter(function (c) { return c.route === currentRoute(); });
     return arr.sort(function (a, b) { return b.createdAt - a.createdAt; });
   }
 
+  /* 「复制全部」的文本口径：多条之间用 ────────── 分隔，每条都带上下文 */
+  function batchText(items) {
+    return items.map(commentToText).join('\n──────────\n');
+  }
+
+  /* 归档：把当前这一批评论按复制口径生成文本 + 存一条记录（历史里可查） */
+  function pushArchive(items) {
+    var rec = {
+      id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      createdAt: Date.now(),
+      route: currentRoute(),
+      page: currentTitle(),
+      scope: curTab === 'all' ? 'all' : 'page',
+      count: items.length,
+      text: batchText(items)
+    };
+    archives.push(rec);
+    saveStore();
+    refreshAll();
+    return rec;
+  }
+
+  /* 仅复制：不动归档 */
+  function copyAllOnly() {
+    var items = visibleList();
+    if (!items.length) { toast('没有可复制的评论'); return; }
+    copyText(batchText(items));
+    toast('已复制 ' + items.length + ' 条评论（含上下文）');
+  }
+
+  /* 归档：只归档，不复制 */
+  function archiveOnly() {
+    var items = visibleList();
+    if (!items.length) { toast('没有可归档的评论'); return; }
+    pushArchive(items);
+    toast('已归档 ' + items.length + ' 条评论（在「历史」里查看）');
+  }
+
+  /* 复制全部并归档：两个动作一起做 */
+  function copyAllAndArchive() {
+    var items = visibleList();
+    if (!items.length) { toast('没有可复制 / 归档的评论'); return; }
+    copyText(batchText(items));
+    pushArchive(items);
+    toast('已复制并归档 ' + items.length + ' 条评论');
+  }
+
+  function clearArchives() {
+    if (!archives.length) { toast('还没有归档'); return; }
+    var n = archives.length;
+    archives = [];
+    saveStore(); refreshAll();
+    toast('已清空历史归档（' + n + ' 条）');
+  }
+
+  function archiveList() {
+    return archives.slice().sort(function (a, b) { return b.createdAt - a.createdAt; });
+  }
+
+  function renderArchiveList(lb) {
+    var list = archiveList();
+    if (!list.length) {
+      lb.innerHTML = '<div class="sc-empty">还没有归档<br>在「当前页 / 全部」里点「归档」或「复制全部并归档」</div>';
+      return;
+    }
+    lb.innerHTML = list.map(function (a) {
+      return '<div class="sc-arch" data-id="' + esc(a.id) + '">' +
+        '<div class="sc-arch-h"><span>' + fmtTime(a.createdAt) + '</span>' +
+        '<span>' + a.count + ' 条' + (a.scope === 'all' ? ' · 全部' : ' · 本页') + '</span></div>' +
+        '<div class="sc-item-w">' + esc(a.page || shortUrl(a.route)) + '</div>' +
+        '<pre class="sc-arch-t">' + esc(a.text) + '</pre>' +
+        '<div class="sc-item-f"><a data-act="acp">复制</a><a data-act="adel">删除</a></div></div>';
+    }).join('');
+    Array.prototype.forEach.call(lb.querySelectorAll('.sc-arch'), function (it) {
+      var a = archives.filter(function (x) { return x.id === it.dataset.id; })[0];
+      if (!a) return;
+      it.querySelector('[data-act=acp]').onclick = function () {
+        copyText(a.text);
+        toast('已复制归档文本（' + a.count + ' 条）');
+      };
+      it.querySelector('[data-act=adel]').onclick = function () {
+        archives = archives.filter(function (x) { return x.id !== a.id; });
+        saveStore(); refreshAll();
+        toast('已删除该条归档');
+      };
+    });
+  }
+
   function renderPanel() {
     if (!panel || !panel.parentElement) return;
     var cur = comments.filter(function (c) { return c.route === currentRoute(); });
-    panel.querySelector('#scCmtCount').textContent = cur.length;
-    var clearBtn = panel.querySelector('#scCmtClear');
-    if (clearBtn) {
-      clearBtn.textContent = curTab === 'all' ? '清空全部' : '清空本页';
-      clearBtn.title = curTab === 'all' ? '清空所有页面的评论' : '只清空当前页面的评论';
+    var archMode = curTab === 'arch';
+    var hdTitle = panel.querySelector('#scCmtTitle');
+    if (hdTitle) hdTitle.textContent = archMode ? '历史归档' : '评论';
+    panel.querySelector('#scCmtCount').textContent = archMode ? archives.length : cur.length;
+    var setDisp = function (sel, show) {
+      var el = panel.querySelector(sel);
+      if (el) el.style.display = show ? '' : 'none';
+    };
+    /* 底部按钮跟着 tab 走：评论 tab 显示 仅复制 / 复制全部并归档 / 归档 / 清空；历史 tab 只显示 清空历史 */
+    setDisp('#scCmtCopyAll', !archMode);
+    setDisp('#scCmtCopyArchive', !archMode);
+    setDisp('#scCmtArchive', !archMode);
+    setDisp('#scCmtClear', !archMode);
+    setDisp('#scCmtClearArch', archMode);
+    setDisp('#scCmtAnchor', !archMode);
+    setDisp('.sc-input', !archMode);
+
+    var archBadge = panel.querySelector('#scArchCount');
+    if (archBadge) {
+      archBadge.textContent = archives.length || '';
+      archBadge.style.display = archives.length ? 'inline' : 'none';
     }
 
-    var box = panel.querySelector('#scCmtAnchor');
-    var a = activeAnchor;
-    box.innerHTML = a
-      ? '<div class="sc-anchor-c"><span class="sc-anchor-l">' + esc(a.label) + '</span>' +
-        '<button id="scCmtUnsel">取消选中</button></div>' +
-        '<div class="sc-anchor-meta">' + esc(shortUrl(currentRoute())) +
-        '<br>' + esc(a.path) + '</div>' +
-        (a.sel && a.quote ? '<div class="sc-anchor-q">' + esc(a.quote) + '</div>' : '')
-      : '<div class="sc-anchor-empty">💡 划选页面文字，或点右下角「🎯 选择模式」点选元素，即可对它发起评论</div>';
-    var un = box.querySelector('#scCmtUnsel');
-    if (un) un.onclick = function () { activeAnchor = null; renderPanel(); };
-    panel.querySelector('#scCmtHint').textContent = a ? '评论将挂在：' + a.label : '先划选文字或用选择模式点选元素';
+    if (!archMode) {
+      var clearBtn = panel.querySelector('#scCmtClear');
+      if (clearBtn) {
+        clearBtn.textContent = curTab === 'all' ? '清空全部' : '清空本页';
+        clearBtn.title = curTab === 'all' ? '清空所有页面的评论' : '只清空当前页面的评论';
+      }
+
+      var box = panel.querySelector('#scCmtAnchor');
+      var a = activeAnchor;
+      box.innerHTML = a
+        ? '<div class="sc-anchor-c"><span class="sc-anchor-l">' + esc(a.label) + '</span>' +
+          '<button id="scCmtUnsel">取消选中</button></div>' +
+          '<div class="sc-anchor-meta">' + esc(shortUrl(currentRoute())) +
+          '<br>' + esc(a.path) + '</div>' +
+          (a.sel && a.quote ? '<div class="sc-anchor-q">' + esc(a.quote) + '</div>' : '')
+        : '<div class="sc-anchor-empty">💡 划选页面文字，或点右下角「🎯 选择模式」点选元素，即可对它发起评论</div>';
+      var un = box.querySelector('#scCmtUnsel');
+      if (un) un.onclick = function () { activeAnchor = null; renderPanel(); };
+      panel.querySelector('#scCmtHint').textContent = a ? '评论将挂在：' + a.label : '先划选文字或用选择模式点选元素';
+    }
+
+    var lb = panel.querySelector('#scCmtList');
+    if (archMode) { renderArchiveList(lb); return; }
 
     var items = visibleList();
-    var lb = panel.querySelector('#scCmtList');
     if (!items.length) {
       lb.innerHTML = '<div class="sc-empty">' + (curTab === 'all' ? '还没有任何评论' : '本页还没有评论') + '</div>';
       return;
@@ -1287,8 +1429,10 @@
     /* 其它 tab / 其它页面改了评论 → 同步（适配器提供，可不提供） */
     try {
       if (typeof A.onStoreChange === 'function') {
-        A.onStoreChange(function (list) {
-          comments = Array.isArray(list) ? list : [];
+        A.onStoreChange(function (data) {
+          var d = data || {};
+          comments = Array.isArray(d.comments) ? d.comments : [];
+          archives = Array.isArray(d.archives) ? d.archives : [];
           refreshAll();
         });
       }
@@ -1461,6 +1605,11 @@
     refresh: function () { refreshAll(); },
     getComments: function () { return comments.slice(); },
     getCurrentComments: function () { return comments.filter(function (c) { return c.route === currentRoute(); }); },
+    getArchives: function () { return archives.slice(); },
+    archiveCurrent: function () {
+      var items = visibleList();
+      return items.length ? pushArchive(items) : null;
+    },
     commentToText: commentToText,
     clearCurrent: function () {
       comments = comments.filter(function (c) { return c.route !== currentRoute(); });
