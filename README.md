@@ -20,7 +20,7 @@
 - 🪟 **不弄丢页面弹层**：我们自己的 UI 不外漏鼠标 / 键盘 / 焦点事件（window 捕获阶段拦截），也不抢页面焦点 —— 在开着下拉菜单、弹窗的页面上标注时，它们不会被「点到外面」或 `blur` 关掉，弹窗的**聚焦陷阱**也抢不走评论框的焦点
 - 🧱 **评论状态下屏蔽页面交互**：选择模式 / 评论卡开着时，一层全屏屏蔽层盖住整页 —— 页面收不到 hover、点击、键盘（`Esc` 只归我们，不再顺手把页面弹层/Modal 关掉）；写评论时滚轮也不滚页面
 - 💬 **划词评论**：拖选任意文字 → 浮出「复制 / 评论」工具条
-- 📍 **三级锚点**：`data-selc-m` 标记 → `cssPath` → 失效明说（不会乱指位置）
+- 📍 **锚点分级**：`data-anchor`（页面可显式标注的业务锚点）→ `data-selc-m` 标记 → `cssPath` → 失效明说（不会乱指位置）
 - 🗂 **按页面归档**：评论存 `chrome.storage.local`，按完整 URL 分组，跨站跨页、清缓存不丢
 - 📋 **带上下文复制**：复制出来的文本自带页面 / 链接 / 元素 / path / 摘录 / 评论
 - 🛡 **零准入**：只申请 `activeTab` + `scripting` + `storage`，**不申请 `<all_urls>`**，装上不会自动跑在任何页面
@@ -148,6 +148,7 @@ SelComment.config                          // 当前生效的配置
 
 - `cssPath` 只在 **id 唯一** 时用 `#id`，class 会过滤掉哈希类 / 状态类（`usableClass()`），必要时加 `:nth-of-type()`；
 - 被评论的元素会打一个不可见的 `data-selc-m` 属性，定位时优先用它 —— 刷新页面也能找回来；
+- 页面可以给稳定区块加 `data-anchor="业务ID"`（唯一才生效，比如 `<button data-anchor="intent:submit">`），React 重渲染也能定位回去；
 - content script 的隔离世界里没有 `CSS.escape`，所以只接受「安全字符」的 id / class，不做转义；
 - 宿主元素用内联 `!important` 锁死 `position/width/height/display/visibility/z-index` —— 页面的 `#selc-host{display:none!important}` 这类规则也盖不住（内联 important > 作者 important）；
 - 样式表走构造样式表（`CSSStyleSheet.replaceSync` + `adoptedStyleSheets`），页面 `style-src` CSP 限制不到。
@@ -223,7 +224,7 @@ node embed.e2e.mjs   # 内嵌版 19/19
 | 开启 | service worker 起、控制条挂在 Shadow DOM 里、工具栏角标 `ON` |
 | 选择模式 | 页面进入拾取态；hover 出元素标签 + path；点选弹出就地评论卡 |
 | 提交 | 💬 图标出现、评论卡自动关、控制条计数 = 1 |
-| 存储 | 写入 `chrome.storage.local`；带 `mark + cssPath + 摘录` 三级锚点 |
+| 存储 | 写入 `chrome.storage.local`；带 `mark + cssPath + 摘录` 锚点 |
 | 评论栏 | 当前页列出 1 条评论 |
 | 划词 | 选区上方浮出「复制 / 评论」工具条 |
 | 弹层保护 | 开着下拉（document mousedown/click 外部关闭 + 输入框 blur 关闭 + 聚焦陷阱 focusin 拉回焦点）：点控制条「选择模式」不关；按住 `Alt` 点选弹层里的元素，弹出评论卡、弹层仍在、**评论框能直接打字** |
@@ -243,7 +244,7 @@ node embed.e2e.mjs   # 内嵌版 19/19
 | 挂载 | 加载脚本即出现在 Shadow DOM 里；`window.SelComment` API 齐备；配置生效 |
 | CSS 隔离 | 页面写 `.sc-ctl button{color:red!important;font-size:40px!important}` 打不进 Shadow DOM；页面 `#selc-host{display:none!important}` 也被内联 `!important` 兜住 |
 | 点选 / 提交 | 选择模式 → hover 标签 → 点选弹评论卡 → 提交出现 💬 图标、计数 = 1 |
-| 存储 | 写进 `localStorage[storageKey]`（裸数组）；字段齐（`route/page/label/path/mark/quote/text`） |
+| 存储 | 写进 `localStorage[storageKey]`（裸数组）；字段齐（`route/page/label/path/mark/anchor/quote/text`）；`data-anchor` 被记进锚点 |
 | 面板 / 划词 | 评论栏列出 1 条；划选浮出 toolbar |
 | exclude | `.no-comment` 里的按钮点不出评论卡 |
 | 刷新 / 生命周期 | 刷新后恢复；`destroy()` 撤干净、`init()` 能重挂 |

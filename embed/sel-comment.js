@@ -394,8 +394,26 @@
     return id;
   }
 
+  /* 页面可显式标注业务锚点：<section data-anchor="order:contract-panel">
+     —— 比 DOM path 稳（React 重渲染不影响），且必须唯一才用 */
+  function dataAnchorOf(el) {
+    if (!el || !el.getAttribute) return '';
+    var v = el.getAttribute('data-anchor');
+    return (v && v.length <= 100) ? v : '';
+  }
+  function resolveDataAnchor(id) {
+    if (!id) return null;
+    try {
+      var list = document.querySelectorAll('[data-anchor="' + String(id).replace(/"/g, '\\"') + '"]');
+      return list.length === 1 ? list[0] : null;
+    } catch (e) { return null; }
+  }
   function resolveAnchor(a) {
     if (!a) return null;
+    if (a.anchor) {
+      var byAnchor = resolveDataAnchor(a.anchor);
+      if (byAnchor) return byAnchor;
+    }
     if (a.mark) {
       var el = document.querySelector('[' + MARK_ATTR + '="' + a.mark + '"]');
       if (el) return el;
@@ -452,6 +470,7 @@
       quote: txt(el).slice(0, 200),
       tag: el.tagName.toLowerCase(),
       mark: stamp(el),
+      anchor: dataAnchorOf(el),
       sel: false
     };
   }
@@ -478,6 +497,7 @@
       quote: quote,
       tag: el.tagName.toLowerCase(),
       mark: stamp(el),
+      anchor: dataAnchorOf(el),
       sel: true
     };
   }
@@ -526,6 +546,7 @@
       label: a.label,
       path: a.path,
       mark: a.mark || '',
+      anchor: a.anchor || '',
       tag: a.tag || '',
       quote: a.quote || '',
       text: text,

@@ -118,6 +118,7 @@ try {
   check('评论字段齐全（route=pageFile() / page / label / path / mark / quote / text）',
     c0.route === 'index.html' && !!c0.page && !!c0.label && !!c0.path && !!c0.mark && !!c0.quote && /发送意向单/.test(c0.text || ''),
     JSON.stringify({ route: c0.route, path: c0.path, mark: c0.mark }));
+  check('页面显式标注的 data-anchor 被记进锚点（最稳的一级）', c0.anchor === 'intent:submit', `anchor=${c0.anchor}`);
 
   /* --- 5. 评论栏 --- */
   await page.locator('.sc-ctl [data-act=panel]').click();
