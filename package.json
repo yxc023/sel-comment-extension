@@ -1,0 +1,10 @@
+{
+  "name": "sel-comment-extension",
+  "private": true,
+  "version": "0.2.0",
+  "description": "SelComment：元素评论 Chrome 插件 + 内嵌 JS 组件（同一份核心，两种形态）",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node test/e2e.mjs && node test/embed.e2e.mjs"
+  }
+}

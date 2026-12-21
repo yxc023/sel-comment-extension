@@ -1,10 +1,15 @@
-# SelComment · 元素评论 Chrome 插件
+# SelComment · 元素评论（Chrome 插件 + 内嵌 JS 组件）
 
 在任意网页上**点选元素 / 划选文字**就能就地写评论，评论按页面保存在本机。
-零构建、零依赖的 Manifest V3 插件，`加载已解压的扩展程序` 即可用。
+两种形态共用同一份核心（`src/core.js`），能力完全一致：
+
+| 形态 | 产物 | 怎么用 | 适合 |
+|---|---|---|---|
+| **Chrome 插件**（MV3） | `extension/` | `加载已解压的扩展程序` → 点工具栏图标 | 任意页面（含别人的线上页）、跨站聚合、不被页面改造影响 |
+| **内嵌 JS 组件**（单文件） | `embed/sel-comment.js` | 页面加一行 `<script src="sel-comment.js">` | 自己的原型 / 站点，**看的人不用装任何东西**、手机上也能用 |
 
 > 起因：做 HTML 原型评审时，往页面里塞了一个「元素评论」小部件（`<script src="sel-comment.js">`）。
-> 后来觉得每次都要改源码引入太麻烦，干脆做成插件：**任何页面**（原型、线上页、别人的页）都能直接标注。
+> 后来觉得每次都要改源码引入太麻烦，又做了插件版；现在两边合到一份核心，改一处两边同时生效。
 
 ---
 
@@ -19,10 +24,12 @@
 - 🗂 **按页面归档**：评论存 `chrome.storage.local`，按完整 URL 分组，跨站跨页、清缓存不丢
 - 📋 **带上下文复制**：复制出来的文本自带页面 / 链接 / 元素 / path / 摘录 / 评论
 - 🛡 **零准入**：只申请 `activeTab` + `scripting` + `storage`，**不申请 `<all_urls>`**，装上不会自动跑在任何页面
-- 🧩 **样式隔离**：UI 全在 Shadow DOM 里，页面 CSS 进不来，我们也不污染页面
+- 🧩 **样式隔离**：UI 全在 Shadow DOM 里，页面 CSS 进不来，我们也不污染页面（两类页面级 `!important` 都兜住了）
 - ⌨️ 快捷键 `Alt+Shift+C` 开 / 关（可在 `chrome://extensions/shortcuts` 改）；按住 `Alt` 临时进入选择模式
 
-## 安装
+## 一、Chrome 插件
+
+### 安装
 
 1. 打开 `chrome://extensions` → 打开右上角「**开发者模式**」
 2. 点「**加载已解压的扩展程序**」→ 选本仓库的 `extension/` 目录
@@ -30,7 +37,7 @@
 
 > 想用在 `file://` 打开的本地原型页：扩展「详情」→ 打开「**允许访问文件网址**」。
 
-## 用法
+### 用法
 
 | 操作 | 效果 |
 |---|---|
@@ -56,6 +63,52 @@
 【评论】这个按钮文案不清楚，建议改成「发送意向单」
 ```
 
+## 二、内嵌 JS 组件
+
+把 `embed/sel-comment.js` 拷到你的站点，页面里加一行就行（自带样式、零依赖、自动挂载）：
+
+```html
+<!-- 可选：配置 -->
+<script>
+  window.SEL_COMMENT_CONFIG = {
+    storageKey: 'my-page-comments-v1',            // localStorage key（默认 sel-comment-v1）
+    exclude: '.no-comment',                       // 这个容器里不参与拾取（默认）
+    route: () => location.hash.slice(1) || 'index.html',  // 页面标识（默认 location.href）
+    title: () => document.title,                  // 页面标题（默认 document.title）
+    auto: true,                                   // 加载即挂载；false 则等 SelComment.init()
+  };
+</script>
+<script src="sel-comment.js"></script>
+```
+
+老配置名仍然认：`pageFile()` → `route`，`pageLabel()` → `title`，`legacyKeys` 会按顺序兜底读旧 key。
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `storageKey` | `'sel-comment-v1'` | localStorage key，存的是评论**数组** |
+| `legacyKeys` | `[]` | 迁移用：当前 key 为空时依次尝试这些旧 key |
+| `exclude` | `'.no-comment'` | 加了该 class 的容器内不参与拾取（连祖先也不会被选中） |
+| `route()` | `location.href` | 页面标识（写进 `【链接】`，也是「当前页」的划分依据） |
+| `title()` | `document.title` | 页面标题（写进 `【页面】`） |
+| `auto` | `true` | 加载即挂载；`false` 时手动 `SelComment.init()` |
+
+API（`window.SelComment`）：
+
+```js
+SelComment.init() / destroy()              // 挂载 / 撤掉（重复 init 幂等）
+SelComment.refresh()                       // 重算图标 / 评论栏
+SelComment.setPicker(true|false) / togglePicker()
+SelComment.openPanel() / closePanel() / togglePanel()
+SelComment.setIconsVisible(true|false)     // 显示 / 隐藏图标
+SelComment.setExpandAll(true|false)        // 展开 / 收起全部评论卡
+SelComment.getComments() / getCurrentComments()
+SelComment.clearCurrent()                  // 清空当前页
+SelComment.commentToText(comment)          // 评论 → 带上下文的文本
+SelComment.config                          // 当前生效的配置
+```
+
+> 内嵌版 = 同一份核心代码，只是把存储换成 `localStorage`、页面标识换成可配置的 `route()` / `title()`。
+
 ## 评论状态下如何屏蔽页面交互（借鉴的业界做法）
 
 调研了两类主流实现：
@@ -76,24 +129,28 @@
 7. **不抢页面输入框的键**：焦点在页面输入框里时，按住 `Alt` 只进入拾取而不 `preventDefault`，按住期间按下别的键会自动放弃拾取（不破坏 Option+字母 打字符）。
 8. 没用的：`inert` 属性 —— 给页面加 `inert` 会把正在聚焦的输入框 `blur` 掉，反而触发「blur 关弹层」，所以不用。
 
-## 和「网页内嵌版」的差异
+## 两种形态的差异（只剩存储与页面标识）
 
-| | 脚本内嵌版 | 插件版 |
+交互、屏蔽、锚点、样式隔离全是同一份 `src/core.js`，两边**完全一致**；只有适配器不同：
+
+| | 内嵌版 | 插件版 |
 |---|---|---|
-| 引入方式 | 页面加 `<script>` | 点图标按需注入 |
-| 样式 | 注入 `<style>`，类名前缀 | **Shadow DOM**（双向隔离，页面 reset / `!important` 打不进来） |
-| 存储 | 页面 `localStorage` | `chrome.storage.local`（不跟站点抢存储，清缓存不丢，能跨页聚合） |
-| 页面标识 | `location.hash` | `location.href` + 路由轮询（任意站点都适用） |
-| 界面按钮的副作用 | 页面全局监听会收得到 | 事件不外漏、按钮不移焦 —— 页面弹层不会被标注操作关掉 |
-| 屏蔽页面交互 | 无 | 全屏屏蔽层 + window 捕获阶段拦截；`Esc` / 点击 / hover / 键盘都不漏给页面 |
-| 锚点 | 纯 `cssPath` | **三级**：`data-selc-m` 标记 → `cssPath` → 失效明说 |
-| hover 高亮 | 给元素加 class | 自家覆盖框（不碰页面元素的 class） |
+| 适配器 | `src/embed-adapter.js` | `src/extension-adapter.js` |
+| 引入方式 | 页面加一行 `<script>`（零安装） | 点图标按需注入（不改页面） |
+| 存储 | 页面 `localStorage[storageKey]` | `chrome.storage.local`（不跟站点抢存储，清缓存不丢，能跨页聚合） |
+| 页面标识 | 可配置的 `route()`，默认 `location.href` | `location.href` + 路由轮询 |
+| 工作范围 | 只有你自己引入它的页面 | 任意页面（含别人的线上页） |
+| 宿主 id | `#selc-host` | `#selc-ext-host` |
+| 关掉方式 | `SelComment.destroy()` | 点控制条 ✕ / 工具栏图标 / 快捷键 |
+| 原生隔离 | 同世界（页面能 tamper 原生 API / 你的对象） | 隔离世界（原生 API 干净，页面看不见你） |
 
 细节备注：
 
 - `cssPath` 只在 **id 唯一** 时用 `#id`，class 会过滤掉哈希类 / 状态类（`usableClass()`），必要时加 `:nth-of-type()`；
 - 被评论的元素会打一个不可见的 `data-selc-m` 属性，定位时优先用它 —— 刷新页面也能找回来；
-- content script 的隔离世界里没有 `CSS.escape`，所以只接受「安全字符」的 id / class，不做转义。
+- content script 的隔离世界里没有 `CSS.escape`，所以只接受「安全字符」的 id / class，不做转义；
+- 宿主元素用内联 `!important` 锁死 `position/width/height/display/visibility/z-index` —— 页面的 `#selc-host{display:none!important}` 这类规则也盖不住（内联 important > 作者 important）；
+- 样式表走构造样式表（`CSSStyleSheet.replaceSync` + `adoptedStyleSheets`），页面 `style-src` CSP 限制不到。
 
 ## 权限与隐私
 
@@ -108,36 +165,55 @@
 | `storage` | 评论（`local`，key `selc:v1`）+ 每个 tab 的开关态（`session`） |
 
 - 评论**只在本机**，没有网络请求、不上传、不收集账号（也不猜「是谁写的」）；
-- 页面侧留下的痕迹：`#selc-ext-host`（0×0 host，z-index 最大）、`html[data-selc-picker]` 属性、被选元素上的 `data-selc-m` 属性；**关闭插件时 host / 注入样式 / 拾取属性全部撤掉**。
+- 页面侧留下的痕迹：宿主 `#selc-ext-host`（内嵌版是 `#selc-host`，0×0，z-index 最大）、`html[data-selc-picker]` / `html[data-selc-block]` 属性、被选元素上的 `data-selc-m` 属性；**关闭时 host / 页面样式 / 拾取属性全部撤掉**。
 
 ## 目录结构
 
 ```
 sel-comment-extension/
-├── README.md
-├── LICENSE
-├── extension/                # ★ 加载这个目录
-│   ├── manifest.json         # MV3：activeTab + scripting + storage，快捷键 Alt+Shift+C
-│   ├── background.js         # 开关状态机、注入、角标、tab 跳转后续开
-│   ├── content.js            # 评论层本体（Shadow DOM + 三级锚点 + 面板）
+├── src/                      # ★ 只改这里
+│   ├── core.js               #   共享核心（UI / 锚点 / 拾取 / 屏蔽层 / 面板）
+│   ├── extension-adapter.js  #   插件适配器（chrome.storage + window.__SELC_EXT__）
+│   └── embed-adapter.js      #   内嵌适配器（localStorage + SEL_COMMENT_CONFIG + window.SelComment）
+├── scripts/build.mjs         # 拼产物：适配器 + core → 两个单文件（零依赖，纯字符串拼接）
+├── extension/                # ★ 插件（加载这个目录）
+│   ├── manifest.json         #   MV3：activeTab + scripting + storage，快捷键 Alt+Shift+C
+│   ├── background.js         #   开关状态机、注入、角标、tab 跳转后续开
+│   ├── content.js            #   【生成】extension-adapter + core
 │   └── icons/icon16|48|128.png
-└── test/
-    ├── package.json          # 只依赖 playwright-core
-    ├── helper.mjs            # 找 Chrome for Testing + 启动带插件的上下文
-    ├── e2e.mjs               # 真实 Chrome E2E（39 项断言）
-    ├── smoke-real.mjs        # 任意 URL 的烟雾脚本
-    ├── fixture.html          # 测试页
-    └── screenshot*.png
+├── embed/
+│   └── sel-comment.js        # ★ 内嵌版单文件【生成】embed-adapter + core
+├── test/
+│   ├── package.json          #   只依赖 playwright-core
+│   ├── helper.mjs            #   找 Chrome for Testing + 启动带插件 / 不带插件的上下文
+│   ├── e2e.mjs               #   插件 E2E（39 项断言）
+│   ├── embed.e2e.mjs         #   内嵌版 E2E（19 项断言）
+│   ├── smoke-real.mjs        #   任意 URL 的烟雾脚本
+│   ├── fixture.html          #   插件测试页
+│   ├── embed-fixture.html    #   内嵌版测试页（带「恶意 CSS」验证隔离）
+│   └── screenshot*.png
+└── package.json              # npm run build / npm test
+```
+
+### 开发
+
+```bash
+npm run build      # src/ → extension/content.js + embed/sel-comment.js（改完 src 必跑）
+cd test && npm i   # 第一次
+npm test           # 插件 E2E(39) + 内嵌版 E2E(19)
 ```
 
 ## 验证
 
-### 自动化 E2E（真实 Chrome，39/39）
+### 自动化 E2E（真实 Chrome）
 
 ```bash
 cd test && npm i
-node e2e.mjs
+node e2e.mjs         # 插件版 39/39
+node embed.e2e.mjs   # 内嵌版 19/19
 ```
+
+#### 插件版（39 项）
 
 用 `playwright-core` 起真实 Chrome（`launchPersistentContext` + `--load-extension`，headless），
 真实鼠标事件点选元素、真实敲字提交。覆盖：
@@ -159,6 +235,21 @@ node e2e.mjs
 | 重开 + 刷新 | 评论从存储恢复、图标重新出现（锚点能找回） |
 
 截图：`test/screenshot.png`。
+
+#### 内嵌版（19 项）
+
+| 阶段 | 断言 |
+|---|---|
+| 挂载 | 加载脚本即出现在 Shadow DOM 里；`window.SelComment` API 齐备；配置生效 |
+| CSS 隔离 | 页面写 `.sc-ctl button{color:red!important;font-size:40px!important}` 打不进 Shadow DOM；页面 `#selc-host{display:none!important}` 也被内联 `!important` 兜住 |
+| 点选 / 提交 | 选择模式 → hover 标签 → 点选弹评论卡 → 提交出现 💬 图标、计数 = 1 |
+| 存储 | 写进 `localStorage[storageKey]`（裸数组）；字段齐（`route/page/label/path/mark/quote/text`） |
+| 面板 / 划词 | 评论栏列出 1 条；划选浮出 toolbar |
+| exclude | `.no-comment` 里的按钮点不出评论卡 |
+| 刷新 / 生命周期 | 刷新后恢复；`destroy()` 撤干净、`init()` 能重挂 |
+| 路由 | hash 变化视为另一页（该页 0 条） |
+
+截图：`test/screenshot-embed.png`。
 
 > 为什么用 Playwright：Chrome 137+ 正式版禁用了 `--load-extension`，得用 Chrome for Testing；
 > 而且要带上 Playwright 默认那组启动参数，`chrome.scripting.executeScript` 在裸 CDP + headless 下才会生效。
@@ -182,6 +273,7 @@ node test/smoke-real.mjs https://example.com/     # 任意 URL
 
 ## Roadmap
 
+- [x] 内嵌版与插件版共用核心、同仓库交付（`src/` + `npm run build`）
 - [ ] 导出 JSON / Markdown（目前只有「复制全部」文本）
 - [ ] 锚点再加一级：path 失效时按【摘录】做文本签名找回
 - [ ] 多 frame：`all_frames: true` + 主 frame 汇总

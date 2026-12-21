@@ -1,25 +1,91 @@
-/* 元素评论 · SelComment —— content script
+/* ⚠️ 本文件由 scripts/build.mjs 生成（src/extension-adapter.js + src/core.js）—— 别直接改，改 src/ 后跑 npm run build */
+/* SelComment · 插件适配器（src/extension-adapter.js）
  *
- * 从原型里的 `demo/assets/sel-comment.js` 移植，为「浏览器插件」重做了四件事：
- *   1. 样式用 Shadow DOM 隔离：页面 CSS 进不来，我们的 CSS 也污染不到页面
- *   2. 评论存 chrome.storage.local（而不是页面 localStorage）：跨站、跨页、清缓存不丢
- *   3. 页面标识 = location.href（含 hash），SPA 路由变化自动重算
- *   4. 锚点三级定位：data-selc-m 标记 → CSS path → 文本签名
- *
- * 能力沿用原型：
- *   · 划选文字 → 浮出 toolbar（复制上下文 / 评论）
- *   · 🎯 选择模式：类 DevTools 元素拾取，hover 出框 + 标签，点选即评论
- *   · 被评论元素旁浮出 💬N 图标，点开为就地评论卡
- *   · 右下角控制条：选择模式 / 图标显隐 / 展开全部 / 评论栏 / 关闭
- *   · 右侧评论栏：当前页 / 全部，定位 / 复制 / 删除，复制全部 / 清空本页
+ * 只做两件事：把存储换成 chrome.storage.local；把 api 挂到 window.__SELC_EXT__ 供
+ * background.js 调用（activate / deactivate / toggle）。
+ * 与 src/core.js 一起由 scripts/build.mjs 拼成 extension/content.js。
  */
 (function () {
   'use strict';
-  if (window.__SELC_EXT__) return; // 已注入过（background 是幂等注入）
 
-  var HOST_ID = 'selc-ext-host';
-  var PAGE_STYLE_ID = 'selc-ext-page-style';
   var KEY = 'selc:v1';
+
+  window.__SELC_ADAPTER__ = {
+    guardKey: '__SELC_EXT__',            // 重复注入守卫：background 是幂等注入
+    hostId: 'selc-ext-host',
+    pageStyleId: 'selc-ext-page-style',
+    config: {},
+
+    loadStore: function (cb) {
+      if (!chrome || !chrome.storage || !chrome.storage.local) { cb([]); return; }
+      chrome.storage.local.get([KEY], function (res) {
+        var v = res && res[KEY];
+        cb((v && Array.isArray(v.comments)) ? v.comments.slice() : []);
+      });
+    },
+
+    saveStore: function (list) {
+      if (!chrome || !chrome.storage || !chrome.storage.local) return;
+      var o = {};
+      o[KEY] = { comments: list, updatedAt: Date.now() };
+      chrome.storage.local.set(o);
+    },
+
+    onStoreChange: function (fn) {
+      try {
+        if (chrome && chrome.storage && chrome.storage.onChanged &&
+            typeof chrome.storage.onChanged.addEventListener === 'function') {
+          chrome.storage.onChanged.addEventListener(function (changes, area) {
+            if (area !== 'local' || !changes[KEY]) return;
+            var v = changes[KEY].newValue;
+            fn((v && Array.isArray(v.comments)) ? v.comments.slice() : []);
+          });
+        }
+      } catch (e) { /* 拿不到事件就用不上跨 tab 同步，不影响本页 */ }
+    },
+
+    boot: function (api) {
+      window.__SELC_EXT__ = api;
+      api.activate();                     // content.js 一注入就挂载
+    }
+  };
+})();
+
+/* SelComment · 共享核心（src/core.js）
+ *
+ * 插件版（extension/content.js）与内嵌版（embed/sel-comment.js）都由 scripts/build.mjs
+ * 把「适配器 + 本文件」拼成一个自包含的单文件产物 —— 只改这里，两边同时生效。
+ *
+ * 适配器（window.__SELC_ADAPTER__）要提供：
+ *   guardKey        重复初始化守卫挂在哪（__SELC_EXT__ / __SELC_EMBED__）
+ *   hostId          宿主元素 id
+ *   pageStyleId     页面级 <style> 的 id
+ *   exclude         额外排除的容器选择器（可空）
+ *   route()         页面标识（可空，默认 location.href）
+ *   title()         页面标题（可空，默认 document.title）
+ *   loadStore(cb)   读评论：cb(comments[])
+ *   saveStore(list) 存评论
+ *   onStoreChange(fn) 其它页面 / tab 改了评论时回调 fn(comments[])
+ *   boot(api)       把 api 交给适配器（暴露成 globalThis 上的 API、决定何时 mount）
+ *
+ * 能力：
+ *   · 划选文字 → 浮出 toolbar（复制上下文 / 评论）
+ *   · 🎯 选择模式：类 DevTools 元素拾取，hover 出框 + 标签，点选即评论；也可按住 Alt/Option 临时拾取
+ *   · 被评论元素旁浮出 💬N 图标，点开为就地评论卡
+ *   · 右下角控制条：选择模式 / 图标显隐 / 展开全部 / 评论栏 / 关闭
+ *   · 右侧评论栏：当前页 / 全部，定位 / 复制 / 删除，复制全部 / 清空
+ *   · 评论状态（拾取 / 写评论）屏蔽页面交互：全屏屏蔽层 + window 捕获阶段拦事件，页面弹层不会被关掉
+ *   · 锚点三级：data-selc-m 标记 → cssPath → 失效明说
+ *   · 样式全部在 Shadow DOM 里（:host + 构造样式表），页面 CSS 双向隔离
+ */
+(function () {
+  'use strict';
+  var A = window.__SELC_ADAPTER__;
+  if (!A) return;
+  if (window[A.guardKey]) return;   // 已初始化过（重复注入 / 重复引入）
+
+  var HOST_ID = A.hostId;
+  var PAGE_STYLE_ID = A.pageStyleId;
   var MARK_ATTR = 'data-selc-m';
   /* 按住这个键临时进入选择模式（松手退出）—— 不需要点击页面上的任何按钮，
      页面的弹层 / 下拉菜单就不会因为「点到外面」而被关掉 */
@@ -199,27 +265,27 @@
     toastTimer = setTimeout(function () { toastEl.classList.remove('on'); }, 1900);
   }
 
-  /* ============================== 存储 ============================== */
+  /* ============================== 存储（交给适配器） ============================== */
   function loadStore(cb) {
-    if (!chrome || !chrome.storage || !chrome.storage.local) { loaded = true; cb(); return; }
-    chrome.storage.local.get([KEY], function (res) {
-      var v = res && res[KEY];
-      comments = (v && Array.isArray(v.comments)) ? v.comments : [];
+    A.loadStore(function (list) {
+      comments = Array.isArray(list) ? list : [];
       loaded = true;
       cb();
     });
   }
   function saveStore() {
-    if (!chrome || !chrome.storage || !chrome.storage.local) return;
-    var payload = { comments: comments, updatedAt: Date.now() };
-    var o = {};
-    o[KEY] = payload;
-    chrome.storage.local.set(o);
+    A.saveStore(comments);
   }
 
-  /* ============================== 页面信息 ============================== */
-  function currentRoute() { return location.href; }
-  function currentTitle() { return document.title || shortUrl(currentRoute()); }
+  /* ============================== 页面信息（适配器可覆盖） ============================== */
+  function currentRoute() {
+    try { if (typeof A.route === 'function') return String(A.route()); } catch (e) { /* ignore */ }
+    return location.href;
+  }
+  function currentTitle() {
+    try { if (typeof A.title === 'function') return String(A.title()); } catch (e) { /* ignore */ }
+    return document.title || shortUrl(currentRoute());
+  }
 
   /* ============================== 锚点 / 元素描述 ============================== */
   function usableClass(c) {
@@ -264,7 +330,9 @@
 
   function resolvePath(path) {
     if (!path) return null;
-    try { return document.querySelector(path); } catch (e) { return null; }
+    try { var el = document.querySelector(path); if (el) return el; } catch (e) { /* ignore */ }
+    // 旧数据：path 相对 body（老内嵌版留下的评论）
+    try { return document.body.querySelector(path); } catch (e2) { return null; }
   }
 
   function stamp(el) {
@@ -369,6 +437,9 @@
   function isExcluded(el) {
     if (!el) return true;
     if (el === host || (el.closest && el.closest('#' + HOST_ID))) return true;
+    if (A.exclude && el.closest) {
+      try { if (el.closest(A.exclude)) return true; } catch (e) { /* 选择器写错不影响主流程 */ }
+    }
     return false;
   }
 
@@ -661,7 +732,13 @@
       : [document.elementFromPoint(x, y)];
     for (var i = 0; i < list.length; i++) {
       var el = list[i];
-      if (!el || isExcluded(el)) continue;
+      if (!el) continue;
+      // 我们自己的 UI（宿主 / 屏蔽层）→ 往下一层找真正的页面元素
+      if (el === host || (el.closest && el.closest('#' + HOST_ID))) continue;
+      // 明确排除的容器（exclude 选择器）→ 整块都不能选，别再往祖先爬
+      if (A.exclude && el.closest) {
+        try { if (el.closest(A.exclude)) return null; } catch (e) { /* ignore */ }
+      }
       if (el === document.body || el === document.documentElement) return null;
       return normalizeEl(el);
     }
@@ -1031,6 +1108,7 @@
       host.id = HOST_ID;
       host.style.cssText =
         'position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;' +
+        'display:block!important;visibility:visible!important;opacity:1!important;' +
         'overflow:visible!important;z-index:2147483647!important;';
       (document.body || document.documentElement).appendChild(host);
     }
@@ -1135,14 +1213,11 @@
 
     routeTimer = setInterval(checkRoute, 400);
 
-    /* 其它 tab / 其它页面改了评论 → 同步 */
+    /* 其它 tab / 其它页面改了评论 → 同步（适配器提供，可不提供） */
     try {
-      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged &&
-          typeof chrome.storage.onChanged.addEventListener === 'function') {
-        on(chrome.storage.onChanged, 'onChanged', function (changes, area) {
-          if (area !== 'local' || !changes[KEY]) return;
-          var v = changes[KEY].newValue;
-          comments = (v && Array.isArray(v.comments)) ? v.comments : [];
+      if (typeof A.onStoreChange === 'function') {
+        A.onStoreChange(function (list) {
+          comments = Array.isArray(list) ? list : [];
           refreshAll();
         });
       }
@@ -1307,14 +1382,30 @@
   }
 
   /* ============================== 对外 API ============================== */
-  window.__SELC_EXT__ = {
+  var api = {
     activate: function () { mount(); return true; },
     deactivate: function () { unmount(); return false; },
     toggle: function () { if (mounted) { unmount(); return false; } mount(); return true; },
     isActive: function () { return mounted; },
+    refresh: function () { refreshAll(); },
     getComments: function () { return comments.slice(); },
-    picker: setPicker
+    getCurrentComments: function () { return comments.filter(function (c) { return c.route === currentRoute(); }); },
+    commentToText: commentToText,
+    clearCurrent: function () {
+      comments = comments.filter(function (c) { return c.route !== currentRoute(); });
+      saveStore();
+      refreshAll();
+    },
+    picker: setPicker,
+    setPicker: setPicker,
+    togglePicker: togglePicker,
+    openPanel: openPanel,
+    closePanel: closePanel,
+    togglePanel: function () { if (panelOpen) closePanel(); else openPanel(); },
+    setIconsVisible: function (v) { showIcons = !!v; renderOverlay(); syncCtl(); },
+    setExpandAll: function (v) { expandAll = !!v; expanded = {}; renderOverlay(); syncCtl(); },
+    config: A.config || {}
   };
 
-  mount();
+  A.boot(api);
 })();

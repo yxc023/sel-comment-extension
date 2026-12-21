@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "元素评论 · SelComment",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "在任意页面上点选元素或划选文字，就地写评论；评论按页面保存、可复制带上下文的文本。",
   "permissions": ["activeTab", "scripting", "storage"],
   "action": {

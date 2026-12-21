@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>元素评论插件 · 测试页</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; color: #111827; background: #f6f7f9; }
+    header { height: 56px; background: #1f2937; color: #fff; display: flex; align-items: center; padding: 0 20px; gap: 12px; }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    main { max-width: 900px; margin: 24px auto; padding: 0 20px; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 10px; font-size: 15px; }
+    .card p { margin: 0 0 12px; color: #4b5563; line-height: 1.7; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid #eee; padding: 8px 10px; text-align: left; }
+    th { color: #6b7280; font-weight: 500; }
+    button.primary { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font-size: 13px; cursor: pointer; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .kpi { display: inline-block; background: #f3f4f6; border-radius: 8px; padding: 10px 16px; font-size: 20px; font-weight: 700; }
+  </style>
+
+  <style>
+    /* 故意写一段会和评论 UI 冲突的页面样式，验证 Shadow DOM 隔离 */
+    * { box-sizing: content-box; }
+    .sc-ctl, .sc-ctl button, .sc-panel, .sc-root, .sc-marker { font-size: 40px !important; color: red !important; background: red !important; }
+    #selc-host { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>元素评论 · 内嵌版测试页</h1>
+    <span style="font-size:12px;opacity:.7">用于验证 SelComment 插件</span>
+  </header>
+  <main>
+    <div class="card" id="card-1">
+      <h2>候选房源</h2>
+      <p>这里是一段正文，可以划选文字来测试「划词评论」。选中任意一段文字后，应该浮出「复制 / 评论」工具条。</p>
+      <p>下面还有一个按钮和一张表格，用来测试「选择模式」的元素拾取。</p>
+      <div class="row">
+        <button class="primary" id="submit-btn">发出意向</button>
+        <button class="primary" id="page-btn">页面按钮</button>
+        <span class="kpi" id="kpi-1">128</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>房源列表</h2>
+      <table id="house-table">
+        <thead>
+          <tr><th>房源编码</th><th>小区</th><th>面积</th><th>状态</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>H1001</td><td>样例小区 A</td><td>89㎡</td><td>可售</td></tr>
+          <tr><td>H1002</td><td>样例小区 B</td><td>112㎡</td><td>待确认</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card" id="dd-card">
+      <h2>弹层（模拟组件库的下拉菜单）</h2>
+      <div class="row">
+        <button class="primary" id="dd-toggle">打开下拉</button>
+        <button class="primary" id="open-dlg">打开原生 dialog</button>
+      </div>
+      <div id="dd-panel" hidden style="margin-top:10px;border:1px solid #e5e7eb;border-radius:8px;padding:8px;background:#fff;width:260px">
+        <input id="dd-input" placeholder="搜索…" style="width:100%;padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px;margin-bottom:6px" />
+        <button id="dd-item" style="border:0;background:#f3f4f6;border-radius:6px;padding:6px 10px;font-size:13px">菜单项 A</button>
+        <button id="dd-item2" style="border:0;background:#f3f4f6;border-radius:6px;padding:6px 10px;font-size:13px">菜单项 B</button>
+      </div>
+    </div>
+  
+  <div class="card no-comment" id="no-comment-zone">
+    <h2>不参与评分的区域</h2>
+    <p>带 <code>.no-comment</code> 的容器里，选择模式下点不到元素。</p>
+    <button id="no-comment-btn">不可评论按钮</button>
+  </div>
+  <script>
+    window.SEL_COMMENT_CONFIG = {
+      storageKey: 'selc-embed-test',
+      pageFile: function () { return (location.hash || 'index.html').replace(/^#/, ''); },
+      pageLabel: function () { return document.title; }
+    };
+  </script>
+  <script src="/sel-comment.js"></script>
+</main>
+  <dialog id="native-dlg">
+    <p>原生 modal dialog</p>
+    <button class="primary" id="dlg-btn">dialog 里的按钮</button>
+    <button id="dlg-close">关闭</button>
+  </dialog>
+  <script>
+    document.getElementById('open-dlg').addEventListener('click', function () {
+      document.getElementById('native-dlg').showModal();
+    });
+    document.getElementById('dlg-close').addEventListener('click', function () {
+      document.getElementById('native-dlg').close();
+    });
+    /* 页面挂在 document 捕获阶段的监听：正常应该看不到我们 UI 的点击 */
+    window.__docCaptureClicks = 0;
+    document.addEventListener('click', function () { window.__docCaptureClicks++; }, true);
+  </script>
+  <script>
+    /* 模拟真实组件库的下拉弹层：点外面 / 输入框失焦就关闭 */
+    (function () {
+      var panel = document.getElementById('dd-panel');
+      var toggle = document.getElementById('dd-toggle');
+      var input = document.getElementById('dd-input');
+      window.__ddCloseCount = 0;
+      function close() { if (panel.hidden) return; panel.hidden = true; window.__ddCloseCount++; }
+      toggle.addEventListener('click', function () {
+        if (panel.hidden) panel.hidden = false; else close();
+      });
+      document.addEventListener('mousedown', function (e) {
+        if (panel.hidden) return;
+        if (e.target === toggle || toggle.contains(e.target)) return;
+        if (panel.contains(e.target)) return;
+        close();
+      });
+      document.addEventListener('click', function (e) {
+        if (panel.hidden) return;
+        if (e.target === toggle || toggle.contains(e.target)) return;
+        if (panel.contains(e.target)) return;
+        close();
+      });
+      input.addEventListener('blur', function () { close(); });
+
+      /* 页面自己的点击 / 按键计数器：验证「评论状态下页面交互被屏蔽」 */
+      window.__pageClicks = 0;
+      window.__pageKeys = 0;
+      document.addEventListener('click', function (e) {
+        if (e.target && e.target.id === 'page-btn') window.__pageClicks++;
+      });
+      document.addEventListener('keydown', function () { window.__pageKeys++; });
+
+      /* 聚焦陷阱：弹层开着时，焦点一旦跑到弹层外面就拉回来（弹窗 / Modal 普遍这么写） */
+      document.addEventListener('focusin', function (e) {
+        if (panel.hidden) return;
+        if (panel.contains(e.target) || e.target === toggle) return;
+        window.__ddTrapCount = (window.__ddTrapCount || 0) + 1;
+        input.focus();
+      });
+    })();
+  </script>
+</body>
+</html>

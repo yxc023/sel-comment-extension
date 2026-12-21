@@ -61,3 +61,14 @@ export async function launchWithExtension() {
   if (!sw) sw = await ctx.waitForEvent('serviceworker', { timeout: 15000 });
   return { ctx, sw };
 }
+
+/** 不带插件、只开一个普通浏览器上下文（测内嵌版用） */
+export async function launchPlain() {
+  const exe = await findChrome();
+  const browser = await chromium.launch({
+    headless: true,
+    ...(exe ? { executablePath: exe } : { channel: 'chromium' }),
+  });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  return { browser, ctx };
+}
