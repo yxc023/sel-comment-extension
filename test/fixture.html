@@ -32,6 +32,7 @@
       <p>下面还有一个按钮和一张表格，用来测试「选择模式」的元素拾取。</p>
       <div class="row">
         <button class="primary" id="submit-btn">发出意向</button>
+        <button class="primary" id="page-btn">页面按钮</button>
         <span class="kpi" id="kpi-1">128</span>
       </div>
     </div>
@@ -47,6 +48,76 @@
         </tbody>
       </table>
     </div>
+    <div class="card" id="dd-card">
+      <h2>弹层（模拟组件库的下拉菜单）</h2>
+      <div class="row">
+        <button class="primary" id="dd-toggle">打开下拉</button>
+        <button class="primary" id="open-dlg">打开原生 dialog</button>
+      </div>
+      <div id="dd-panel" hidden style="margin-top:10px;border:1px solid #e5e7eb;border-radius:8px;padding:8px;background:#fff;width:260px">
+        <input id="dd-input" placeholder="搜索…" style="width:100%;padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px;margin-bottom:6px" />
+        <button id="dd-item" style="border:0;background:#f3f4f6;border-radius:6px;padding:6px 10px;font-size:13px">菜单项 A</button>
+        <button id="dd-item2" style="border:0;background:#f3f4f6;border-radius:6px;padding:6px 10px;font-size:13px">菜单项 B</button>
+      </div>
+    </div>
   </main>
+  <dialog id="native-dlg">
+    <p>原生 modal dialog</p>
+    <button class="primary" id="dlg-btn">dialog 里的按钮</button>
+    <button id="dlg-close">关闭</button>
+  </dialog>
+  <script>
+    document.getElementById('open-dlg').addEventListener('click', function () {
+      document.getElementById('native-dlg').showModal();
+    });
+    document.getElementById('dlg-close').addEventListener('click', function () {
+      document.getElementById('native-dlg').close();
+    });
+    /* 页面挂在 document 捕获阶段的监听：正常应该看不到我们 UI 的点击 */
+    window.__docCaptureClicks = 0;
+    document.addEventListener('click', function () { window.__docCaptureClicks++; }, true);
+  </script>
+  <script>
+    /* 模拟真实组件库的下拉弹层：点外面 / 输入框失焦就关闭 */
+    (function () {
+      var panel = document.getElementById('dd-panel');
+      var toggle = document.getElementById('dd-toggle');
+      var input = document.getElementById('dd-input');
+      window.__ddCloseCount = 0;
+      function close() { if (panel.hidden) return; panel.hidden = true; window.__ddCloseCount++; }
+      toggle.addEventListener('click', function () {
+        if (panel.hidden) panel.hidden = false; else close();
+      });
+      document.addEventListener('mousedown', function (e) {
+        if (panel.hidden) return;
+        if (e.target === toggle || toggle.contains(e.target)) return;
+        if (panel.contains(e.target)) return;
+        close();
+      });
+      document.addEventListener('click', function (e) {
+        if (panel.hidden) return;
+        if (e.target === toggle || toggle.contains(e.target)) return;
+        if (panel.contains(e.target)) return;
+        close();
+      });
+      input.addEventListener('blur', function () { close(); });
+
+      /* 页面自己的点击 / 按键计数器：验证「评论状态下页面交互被屏蔽」 */
+      window.__pageClicks = 0;
+      window.__pageKeys = 0;
+      document.addEventListener('click', function (e) {
+        if (e.target && e.target.id === 'page-btn') window.__pageClicks++;
+      });
+      document.addEventListener('keydown', function () { window.__pageKeys++; });
+
+      /* 聚焦陷阱：弹层开着时，焦点一旦跑到弹层外面就拉回来（弹窗 / Modal 普遍这么写） */
+      document.addEventListener('focusin', function (e) {
+        if (panel.hidden) return;
+        if (panel.contains(e.target) || e.target === toggle) return;
+        window.__ddTrapCount = (window.__ddTrapCount || 0) + 1;
+        input.focus();
+      });
+    })();
+  </script>
 </body>
 </html>

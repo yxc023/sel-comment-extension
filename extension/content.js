@@ -21,6 +21,10 @@
   var PAGE_STYLE_ID = 'selc-ext-page-style';
   var KEY = 'selc:v1';
   var MARK_ATTR = 'data-selc-m';
+  /* 按住这个键临时进入选择模式（松手退出）—— 不需要点击页面上的任何按钮，
+     页面的弹层 / 下拉菜单就不会因为「点到外面」而被关掉 */
+  var HOLD_KEY = 'Alt';       // macOS = Option；想换成 'Shift' / 'Control' 改这里即可
+  var HOLD_LABEL = HOLD_KEY === 'Alt' ? 'Alt / Option' : HOLD_KEY;
 
   /* ============================== 样式 ============================== */
   var CSS = [
@@ -30,6 +34,9 @@
     '.sc-root button{font-family:inherit}',
     '.sc-layer{position:absolute;inset:0;pointer-events:none;z-index:60}',
     '.sc-layer>*{pointer-events:auto}',
+    /* 屏蔽层：选择模式 / 写评论时盖住整页，页面的 hover / 点击 / 弹层全都收不到（z-index 低于我们的 ctl/panel/toolbar/quick/toast） */
+    '.sc-blocker{position:absolute;inset:0;display:none;pointer-events:auto;background:transparent;z-index:70}',
+    '.sc-root.picking .sc-blocker{cursor:crosshair}',
     '.sc-hl{position:absolute;display:none;pointer-events:none!important;border:1px dashed var(--sc-bar);border-radius:3px;background:rgba(232,163,61,.07);z-index:1}',
     '.sc-marker{position:absolute;display:flex;align-items:center;gap:2px;height:18px;padding:0 4px 0 3px;border-radius:9px;background:var(--sc-soft);border:1px solid var(--sc-line);color:var(--sc-ink);font-size:11px;cursor:pointer;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.08)}',
     '.sc-marker:hover{background:#ffeec2;border-color:var(--sc-bar)}',
@@ -109,7 +116,7 @@
     '.sc-ft button:hover{color:#2563eb;text-decoration:underline}',
     '.sc-toast{position:absolute;left:50%;bottom:74px;transform:translateX(-50%) translateY(10px);background:rgba(30,34,40,.92);color:#fff;font-size:12.5px;padding:7px 14px;border-radius:6px;opacity:0;pointer-events:none;transition:.18s;z-index:120;white-space:nowrap}',
     '.sc-toast.on{opacity:1;transform:translateX(-50%) translateY(0)}',
-    '.sc-quick{position:absolute;width:276px;background:#fff;border:1px solid var(--sc-line);border-radius:9px;box-shadow:0 12px 30px rgba(20,24,32,.18);padding:9px;z-index:40;pointer-events:auto}',
+    '.sc-quick{position:absolute;width:276px;background:#fff;border:1px solid var(--sc-line);border-radius:9px;box-shadow:0 12px 30px rgba(20,24,32,.18);padding:9px;z-index:76;pointer-events:auto}',
     '.sc-quick-h{font-size:12px;font-weight:650;color:var(--sc-ink);margin-bottom:4px;line-height:1.5}',
     '.sc-quick-meta{font-size:10px;color:#9ca3af;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:6px;word-break:break-all;line-height:1.5}',
     '.sc-quick textarea{width:100%;border:1px solid #e5e7eb;border-radius:6px;outline:none;resize:vertical;min-height:56px;padding:7px 8px;font-size:12.5px;font-family:inherit;line-height:1.6;color:#111827;display:block}',
@@ -127,6 +134,7 @@
   var route = '';
   var pageTitle = '';
   var pickerOn = false;
+  var holdPick = false;   // 由「按住快捷键」触发的临时选择模式
   var showIcons = true;
   var expandAll = false;
   var panelOpen = false;
@@ -137,7 +145,7 @@
   var selRange = null, selMouseX = null, rafId = 0, routeTimer = 0;
   var toastTimer = 0, flashTimer = 0, flashTarget = null, flashRaf = 0;
   var host = null, shadow = null, root = null, layer = null, ctl = null, panel = null;
-  var tb = null, tip = null, toastEl = null, hlBox = null, quickCard = null;
+  var tb = null, tip = null, toastEl = null, hlBox = null, quickCard = null, blockerEl = null;
   var listeners = [];
 
   /* ============================== 小工具 ============================== */
@@ -543,24 +551,121 @@
       if (pickerOn) document.documentElement.setAttribute('data-selc-picker', '');
       else document.documentElement.removeAttribute('data-selc-picker');
     }
+    syncBlocker();
+  }
+
+  /* 页面用原生 <dialog>.showModal() 时，dialog 外面的一切都是 inert（点不到也进不去焦点）
+     —— 我们的 host 得搬进 dialog 里；页面把 host 删了也一样搬回去。
+     标注过程中页面才弹出 dialog 也要跟着搬，所以 toggle / close / fullscreenchange 和每次重算都会调它 */
+  function adoptHost() {
+    if (!host || !document.documentElement) return;
+    var modal = null;
+    try {
+      var modals = document.querySelectorAll('dialog:modal');
+      modal = modals.length ? modals[modals.length - 1] : null;
+    } catch (e) { /* 旧浏览器不认 :modal */ }
+    var parent = modal || document.body || document.documentElement;
+    if (parent && host.parentNode !== parent) parent.appendChild(host);
+  }
+
+  /* 评论状态（选择模式 / 评论卡开着）= 屏蔽层盖住整页 */
+  function isBlocking() { return pickerOn || !!quickCard; }
+  function syncBlocker() {
+    if (blockerEl) blockerEl.style.display = isBlocking() ? 'block' : 'none';
+    if (root) root.classList.toggle('picking', pickerOn);
+    if (document.documentElement) {
+      if (isBlocking()) document.documentElement.setAttribute('data-selc-block', '');
+      else document.documentElement.removeAttribute('data-selc-block');
+    }
+    if (isBlocking()) adoptHost();
   }
 
   function togglePicker() {
     pickerOn = !pickerOn;
+    holdPick = false;
     if (pickerOn) { toast('选择模式已开启：点击页面元素即可评论（Esc 退出）'); hideTip(); }
     else { hideTip(); clearHover(); }
     syncCtl();
+  }
+
+  /* ---------- 按住快捷键临时选择模式 ---------- */
+  function deepActiveEl() {
+    var ae = document.activeElement;
+    if (ae && ae === host && shadow && shadow.activeElement) return shadow.activeElement;
+    return ae;
+  }
+  function isEditable(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var t = el.tagName;
+    return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable === true;
+  }
+  function isHoldingKey(e) { return e.key === HOLD_KEY; }
+
+  function onHoldDown(e) {
+    if (!mounted) return;
+    if (!isHoldingKey(e)) {
+      // 按住快捷键的过程中又按了别的键（如 Option+字母 打特殊字符）→ 放弃拾取，不干扰输入
+      // （Esc 交给 handleEscape 处理，不在这里释放）
+      if (holdPick && e.key !== 'Escape') releaseHold();
+      return;
+    }
+    if (e.repeat) return;
+    if (quickCard) return;                        // 正在写评论，不切拾取
+    if (pickerOn) { holdPick = false; return; }  // 已经手动开着选择模式，不接管
+    var editing = isEditable(deepActiveEl());
+    holdPick = true;
+    pickerOn = true;
+    if (!editing) e.preventDefault();            // 输入框内不拦（不破坏 Option+字母）
+    hideTip();
+    syncCtl();
+    if (!editing) toast('按住 ' + HOLD_LABEL + '：点击页面元素即可评论（松开退出）');
+  }
+  function onHoldUp(e) {
+    if (!mounted || !isHoldingKey(e)) return;
+    if (!holdPick) return;
+    var editing = isEditable(deepActiveEl());
+    holdPick = false;
+    if (!editing) e.preventDefault();
+    pickerOn = false;
+    hideTip();
+    clearHover();
+    syncCtl();
+  }
+  function releaseHold() {
+    if (!holdPick) return;
+    holdPick = false;
+    pickerOn = false;
+    hideTip();
+    clearHover();
+    syncCtl();
+  }
+
+  /* 选择模式下，拦下页面上的按下 / 抬起 / 点击事件，避免页面的
+     「点外面关弹层」/ 链接跳转 / 表单提交把正在标注的弹层关掉 */
+  function onPickMouse(e) {
+    if (!pickerOn) return;
+    if (isOwnEvent(e)) return;  // 我们自己的 UI 不拦
+    if (e.type === 'mousedown' || e.type === 'mouseup') e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
   }
 
   function setPicker(v) { if (!!v !== pickerOn) togglePicker(); }
 
   /* ============================== 选择模式 ============================== */
   function pickTarget(x, y) {
-    var el = document.elementFromPoint(x, y);
-    if (!el) return null;
-    if (isExcluded(el)) return null;
-    if (el === document.body || el === document.documentElement) return null;
-    return normalizeEl(el);
+    // 用 elementsFromPoint 而不是 elementFromPoint：我们的屏蔽层盖在最上面，
+    // elementsFromPoint 会把下层页面元素一起返回，把 host 过滤掉就能拿到真正被指的元素
+    var list = document.elementsFromPoint
+      ? document.elementsFromPoint(x, y)
+      : [document.elementFromPoint(x, y)];
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (!el || isExcluded(el)) continue;
+      if (el === document.body || el === document.documentElement) return null;
+      return normalizeEl(el);
+    }
+    return null;
   }
 
   function clearHover() {
@@ -570,7 +675,7 @@
 
   function onMove(e) {
     if (!pickerOn) return;
-    var el = pickTarget(e.clientX, e.clientY);
+    var el = isOwnEvent(e) ? null : pickTarget(e.clientX, e.clientY);
     if (el !== hoverEl) {
       clearHover();
       hoverEl = el;
@@ -594,6 +699,7 @@
 
   function onClickPick(e) {
     if (!pickerOn) return;
+    if (isOwnEvent(e)) return;  // 点我们自己的控制条 / 评论卡不算选元素
     var el = pickTarget(e.clientX, e.clientY);
     if (!el) return;
     e.preventDefault();
@@ -602,6 +708,7 @@
     var a = anchorFromEl(el);
     activeAnchor = a;
     pickerOn = false;
+    holdPick = false;
     clearHover();
     hideTip();
     syncCtl();
@@ -627,9 +734,18 @@
     quickCard.style.left = Math.round(Math.max(6, Math.min(x, window.innerWidth - 290))) + 'px';
     quickCard.style.top = Math.round(Math.max(8, Math.min(er.top, window.innerHeight - 200))) + 'px';
     root.appendChild(quickCard);
+    syncBlocker();
 
     var ta = quickCard.querySelector('textarea');
-    setTimeout(function () { ta.focus(); }, 30);
+    // 聚焦评论框；页面有「聚焦陷阱」/ 异步抢焦点时，短时间内再补几下
+    var focusEnd = Date.now() + 320;
+    (function grabFocus() {
+      if (!quickCard) return;
+      var cur = quickCard.querySelector('textarea');
+      if (!cur) return;
+      if (shadow.activeElement !== cur && Date.now() < focusEnd) cur.focus();
+      if (Date.now() < focusEnd) setTimeout(grabFocus, 60);
+    })();
     quickCard.querySelector('[data-act=cancel]').onclick = function () { closeQuickCard(); };
     quickCard.querySelector('[data-act=send]').onclick = function () { quickSubmit(a); };
     ta.addEventListener('keydown', function (ev) {
@@ -642,6 +758,7 @@
   function closeQuickCard() {
     if (quickCard && quickCard.parentElement) quickCard.remove();
     quickCard = null;
+    syncBlocker();
   }
 
   function quickSubmit(a) {
@@ -756,7 +873,16 @@
       copyText(items.map(commentToText).join('\n──────────\n'));
       toast('已复制 ' + items.length + ' 条评论（含上下文）');
     };
+    /* 清空的范围跟着当前 tab：当前页 = 只清本页；全部 = 清掉所有页面的评论 */
     panel.querySelector('#scCmtClear').onclick = function () {
+      if (curTab === 'all') {
+        if (!comments.length) { toast('还没有任何评论'); return; }
+        var all = comments.length;
+        comments = [];
+        saveStore(); refreshAll();
+        toast('已清空全部评论（' + all + ' 条）');
+        return;
+      }
       var n = comments.filter(function (c) { return c.route === currentRoute(); }).length;
       if (!n) { toast('本页没有评论'); return; }
       comments = comments.filter(function (c) { return c.route !== currentRoute(); });
@@ -775,6 +901,7 @@
     var ta = panel.querySelector('#scCmtText');
     ta.addEventListener('keydown', function (e) {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitPanel(); }
+      if (e.key === 'Escape') { e.stopPropagation(); closePanel(); }
     });
     ta.addEventListener('mouseup', function (e) { e.stopPropagation(); });
   }
@@ -789,6 +916,11 @@
     if (!panel || !panel.parentElement) return;
     var cur = comments.filter(function (c) { return c.route === currentRoute(); });
     panel.querySelector('#scCmtCount').textContent = cur.length;
+    var clearBtn = panel.querySelector('#scCmtClear');
+    if (clearBtn) {
+      clearBtn.textContent = curTab === 'all' ? '清空全部' : '清空本页';
+      clearBtn.title = curTab === 'all' ? '清空所有页面的评论' : '只清空当前页面的评论';
+    }
 
     var box = panel.querySelector('#scCmtAnchor');
     var a = activeAnchor;
@@ -863,6 +995,7 @@
     rafId = requestAnimationFrame(function () {
       rafId = 0;
       if (!mounted) return;
+      adoptHost();   // 页面弹层 / dialog 开了关了、host 被身体挪了，都跟着走
       renderOverlay();
       if (selRange) positionTb();
       if (flashTarget) placeHl(flashTarget, true);
@@ -907,9 +1040,10 @@
         '<style>' + CSS + '</style>' +
         '<div class="sc-root">' +
           '<div class="sc-layer"></div>' +
+          '<div class="sc-blocker"></div>' +
           '<div class="sc-hl"></div>' +
           '<div class="sc-ctl">' +
-            '<button data-act="pick" class="pick" title="选择模式：点选页面元素">🎯 选择模式</button>' +
+            '<button data-act="pick" class="pick" title="选择模式：点选页面元素（也可按住 ' + HOLD_LABEL + ' 临时开启）">🎯 选择模式</button>' +
             '<span class="sep"></span>' +
             '<button data-act="icons" title="显示 / 隐藏评论图标">👁 <span class="lbl">图标</span></button>' +
             '<button data-act="expand" title="展开 / 收起所有评论">⇕ <span class="lbl">展开全部</span></button>' +
@@ -932,6 +1066,7 @@
     root = shadow.querySelector('.sc-root');
     layer = shadow.querySelector('.sc-layer');
     hlBox = shadow.querySelector('.sc-hl');
+    blockerEl = shadow.querySelector('.sc-blocker');
     ctl = shadow.querySelector('.sc-ctl');
     tb = shadow.querySelector('.sc-toolbar');
     tip = shadow.querySelector('.sc-tip');
@@ -955,18 +1090,37 @@
     tb.querySelector('[data-act=copy]').onclick = doCopy;
     tb.querySelector('[data-act=comment]').onclick = doComment;
 
+    /* 我们自己的 UI 不把事件漏给页面：否则页面「点外面关弹层」/ blur 关下拉的
+       全局监听会被触发，正在标注的弹层一碰就消失 */
+    shieldHost();
+
     /* 全局事件 */
+    on(window, 'keydown', onHoldDown, true);
+    on(window, 'keyup', onHoldUp, true);
+    on(window, 'keydown', onGuardKeyDown, true);
+    on(window, 'keyup', onGuardKeyUp, true);
+    on(window, 'blur', shieldLeave, true);
+    on(window, 'focusout', shieldLeave, true);
+    on(window, 'focusin', shieldLeave, true);
+    on(window, 'focus', shieldLeave, true);
+    on(window, 'mouseleave', shieldLeave, true);
+    on(window, 'mouseout', shieldLeave, true);
+    on(window, 'blur', releaseHold);
+    /* 选择模式 / 拾取：必须在 shieldPointer 之前注册，不然自己的选择逻辑也被拦了 */
+    on(window, 'pointerdown', onPickMouse, true);
+    on(window, 'pointerup', onPickMouse, true);
+    on(window, 'mousedown', onPickMouse, true);
+    on(window, 'mouseup', onPickMouse, true);
+    on(window, 'click', onClickPick, true);
+    on(window, 'mousemove', onMove, true);
     on(document, 'mouseup', onMouseUp);
-    on(document, 'mousemove', onMove);
-    on(document, 'click', onClickPick, true);
-    on(document, 'keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      if (pickerOn) { togglePicker(); return; }
-      if (quickCard) { closeQuickCard(); return; }
-      if (panelOpen) { closePanel(); return; }
-      if (tb && tb.style.display === 'flex') { hideTb(); return; }
-      activeAnchor = null;
-    });
+    /* window 捕获阶段就把我们 UI 的事件截住（页面挂在 document 捕获的监听也看不到），
+       再往 shadow 里重放一份非 composed 的副本驱动我们自己的按钮 */
+    shieldPointerAtWindow();
+    /* 页面弹层（dialog / popover / 全屏）开关时重新安放 host */
+    on(document, 'toggle', adoptHost, true);
+    on(document, 'close', adoptHost, true);
+    on(window, 'fullscreenchange', adoptHost);
     on(window, 'resize', scheduleOverlay);
     on(window, 'scroll', scheduleOverlay, true);
     on(window, 'hashchange', checkRoute);
@@ -1000,9 +1154,136 @@
     });
   }
 
+  /* ---------- window 捕获阶段：pointer/click 类事件裦住 + 往 shadow 重放 ----------
+     页面挂在 document 捕获阶段的监听器也会看到我们 UI 的点击（事件 retarget 成 host）；
+     在 window 捕获阶段先 stopImmediatePropagation 就真的一条不漏。
+     但事件被提前停住后，shadow 里的按钮 handler 也收不到了 —— 所以像 margin 那样，
+     往 deep target 上重放一份非 composed 的副本（只在 shadow 内冒泡，不会回到页面）。 */
+  var SHIELD_POINTER = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick',
+    'auxclick', 'contextmenu', 'touchstart', 'touchend'];
+  var REPLAY_PROPS = ['clientX', 'clientY', 'screenX', 'screenY', 'button', 'buttons', 'detail',
+    'ctrlKey', 'shiftKey', 'altKey', 'metaKey', 'pointerId', 'pointerType', 'isPrimary'];
+
+  function replayToShadow(e, inner) {
+    try {
+      var init = { bubbles: true, cancelable: true, composed: false };
+      REPLAY_PROPS.forEach(function (k) { if (k in e) init[k] = e[k]; });
+      var copy = new e.constructor(e.type, init);
+      inner.dispatchEvent(copy);
+      if (copy.defaultPrevented) e.preventDefault();
+    } catch (err) { /* 重放失败就当没重放，不影响主流程 */ }
+  }
+
+  function onShieldPointer(e) {
+    if (!mounted || !host) return;
+    var path = e.composedPath ? e.composedPath() : [e.target];
+    if (path.indexOf(host) < 0) return;   // 页面自己的事件（有屏蔽层时一般不会出现）
+    e.stopImmediatePropagation();
+    var deep = path[0] || e.target;
+    if (deep === blockerEl) {
+      // 屏蔽层就代表页面：按下别移焦（保住页面弹层），不重放
+      if (e.type === 'mousedown' || e.type === 'pointerdown') e.preventDefault();
+      return;
+    }
+    // 我们 UI 里的按钮：按下也不移焦
+    if ((e.type === 'mousedown' || e.type === 'pointerdown') &&
+        deep && deep.closest && deep.closest('button')) e.preventDefault();
+    // PointerEvent / MouseEvent 都继承自 MouseEvent（TouchEvent 不重放）
+    if (e instanceof MouseEvent && deep) replayToShadow(e, deep);
+  }
+
+  function shieldPointerAtWindow() {
+    SHIELD_POINTER.forEach(function (type) { on(window, type, onShieldPointer, true); });
+  }
+
+  /* 我们 UI 内的事件：冒泡阶段截住，不让页面上的全局监听看到 */
+  var SHIELD_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick',
+    'auxclick', 'contextmenu', 'touchstart', 'touchend', 'touchmove', 'dragstart', 'selectstart',
+    'mousemove', 'mouseover', 'mouseout', 'pointermove', 'pointerover', 'pointerout',
+    'wheel', 'keydown', 'keyup', 'keypress', 'input'];
+  function shieldHost() {
+    SHIELD_EVENTS.forEach(function (type) {
+      on(host, type, function (e) {
+        var deep = e.composedPath ? e.composedPath()[0] : e.target;
+        // 点我们自己的按钮 / 屏蔽层时阻止默认的「移焦」：页面输入框不失焦，弹层才不会被 blur 关掉
+        if (type === 'mousedown' || type === 'pointerdown') {
+          if (deep === blockerEl || (deep && deep.closest && deep.closest('button'))) e.preventDefault();
+        }
+        // 写评论时不让滚轮滚动页面：滚动监听常常会把页面弹层关掉
+        if (type === 'wheel' && quickCard) e.preventDefault();
+        e.stopPropagation();
+      });
+    });
+  }
+
+  /* ---------- Esc 与键盘屏蔽 ---------- */
+  function swallowEvent(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+  }
+  function isOwnEvent(e) {
+    var path = e.composedPath ? e.composedPath() : [];
+    if (!host || path.indexOf(host) < 0) return false;
+    // 屏蔽层不算「我们自己的控件」：它代表页面，鼠标落在它上面就是在选页面元素
+    var deep = path.length ? path[0] : e.target;
+    return deep !== blockerEl;
+  }
+  /* 页面自己开着弹层（原生 modal dialog / popover / 全屏）？Esc 应该先归页面 */
+  function pageLayerOpen() {
+    if (document.fullscreenElement) return true;
+    try {
+      return Array.prototype.some.call(document.querySelectorAll('dialog:modal, :popover-open'), function (el) {
+        return el !== host && el.id !== HOST_ID;
+      });
+    } catch (e) { return false; }
+  }
+  /* Esc：只在我们真的处理了的时候才拦（否则页面自己的弹层该关就关）。
+     优先级：选择模式 → 评论卡 → 评论栏 → 选区工具条 → 选中锚点；
+     到最后一项（只是清个锚点）时，如果页面有弹层 / 正在输入框里打字，Esc 让给页面 */
+  function handleEscape(e) {
+    if (e.key !== 'Escape') return false;
+    if (pickerOn) { togglePicker(); return true; }
+    if (quickCard) { closeQuickCard(); return true; }
+    if (panelOpen) { closePanel(); return true; }
+    if (tb && tb.style.display === 'flex') { hideTb(); return true; }
+    if (activeAnchor) {
+      if (pageLayerOpen() || isEditable(deepActiveEl())) return false;
+      activeAnchor = null; renderPanel(); return true;
+    }
+    return false;
+  }
+  /* 评论状态下，键盘、鼠标、触控全部屏蔽（页面自己的 handler 一条也收不到）；
+     我们 UI 里面（比如评论框）的按键照常放行。挂在 window 捕获阶段，比页面监听器都早。 */
+  function onGuardKeyDown(e) {
+    if (!mounted) return;
+    if (handleEscape(e)) { swallowEvent(e); return; }
+    if (!isBlocking() || isOwnEvent(e)) return;
+    swallowEvent(e);
+  }
+  function onGuardKeyUp(e) {
+    if (!mounted || !isBlocking() || isOwnEvent(e)) return;
+    swallowEvent(e);
+  }
+
+  /* 焦点 / 鼠标从页面元素移进我们自己的 UI（比如聚焦到评论卡输入框）时，
+     不让页面看见 blur / focusin / mouseleave —— 否则页面的弹层会当场关掉，
+     或者它的「聚焦陷阱」把焦点又拉回弹层里，评论框根本敲不进字。
+     挂在 window 捕获阶段：比页面挂在 document / 容器上的监听都早。 */
+  function shieldLeave(e) {
+    if (!mounted || !host) return;
+    var path = e.composedPath ? e.composedPath() : [];
+    if (e.target === host || e.relatedTarget === host || e.relatedTarget === shadow ||
+        path.indexOf(host) >= 0) {
+      e.stopPropagation();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    }
+  }
+
   function unmount() {
     if (!mounted) return;
     mounted = false;
+    holdPick = false;
     offAll();
     clearInterval(routeTimer);
     clearTimeout(toastTimer);
@@ -1013,11 +1294,14 @@
     closeQuickCard();
     closePanel();
     panel = null;
-    if (document.documentElement) document.documentElement.removeAttribute('data-selc-picker');
+    if (document.documentElement) {
+      document.documentElement.removeAttribute('data-selc-picker');
+      document.documentElement.removeAttribute('data-selc-block');
+    }
     removePageStyle();
     if (host && host.parentElement) host.remove();
     host = null; shadow = null; root = null; layer = null; ctl = null; tb = null; tip = null;
-    toastEl = null; hlBox = null;
+    toastEl = null; hlBox = null; blockerEl = null;
     pickerOn = false; showIcons = true; expandAll = false; panelOpen = false;
     expanded = {}; activeAnchor = null; selRange = null; hoverEl = null;
   }

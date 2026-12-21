@@ -66,15 +66,185 @@ try {
   check('开启：工具栏角标 = ON',
     (await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)) === 'ON');
 
-  /* --- 4. 「选择模式」 --- */
+  /* --- 3.5 页面弹层不会被控制条 / 选择模式弄没了 --- */
+  // 屏蔽层会盖住整页，所以页面元素用坐标点（真实用户就是这么点的；locator.click 会因被遮挡而失败）
+  async function pointOf(sel) {
+    const box = await page.locator(sel).boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }
+  async function clickAt(sel) {
+    const p = await pointOf(sel);
+    await page.mouse.click(p.x, p.y);
+  }
+  async function moveAt(sel) {
+    const p = await pointOf(sel);
+    await page.mouse.move(p.x, p.y);
+  }
+
   const pickBtn = page.locator('.sc-ctl [data-act=pick]');
+  await page.locator('#dd-toggle').click();
+  await sleep(150);
+  check('弹层：下拉已打开', await page.evaluate(() => !document.getElementById('dd-panel').hidden));
+
+  await page.locator('#dd-input').click();   // 先把焦点放进下拉里的输入框
+  await sleep(100);
+  await pickBtn.click();                     // 再点控制条的「选择模式」
+  await sleep(200);
+  const popupAfterPick = await page.evaluate(() => ({
+    open: !document.getElementById('dd-panel').hidden,
+    closes: window.__ddCloseCount,
+  }));
+  check('点控制条的「选择模式」不会关掉页面弹层',
+    popupAfterPick.open === true && popupAfterPick.closes === 0, JSON.stringify(popupAfterPick));
+  await pickBtn.click();                     // 关掉选择模式，回到普通态
+  await sleep(150);
+
+  /* --- 3.6 按住 Alt 临时选择模式（不用点任何按钮，弹层当然不关） --- */
+  await page.keyboard.down('Alt');
+  await sleep(150);
+  check('按住 Alt：临时进入选择模式',
+    await page.evaluate(() => document.documentElement.hasAttribute('data-selc-picker')) === true);
+  await moveAt('#dd-item');
+  await sleep(120);
+  await clickAt('#dd-item');
+  await sleep(300);
+  const holdPickInfo = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    return {
+      quick: !!s.querySelector('.sc-quick'),
+      head: s.querySelector('.sc-quick-h')?.innerText || '',
+      popupOpen: !document.getElementById('dd-panel').hidden,
+      closes: window.__ddCloseCount,
+      pickerAttr: document.documentElement.hasAttribute('data-selc-picker'),
+    };
+  });
+  check('按住 Alt 点选弹层里的元素：弹出评论卡、弹层仍在、拾取态退出',
+    holdPickInfo.quick === true && holdPickInfo.popupOpen === true &&
+    holdPickInfo.closes === 0 && holdPickInfo.pickerAttr === false,
+    JSON.stringify(holdPickInfo));
+
+  /* 选完弹层里的元素，必须能直接在评论卡里打字 */
+  await page.keyboard.type('弹层里的评论');
+  await sleep(150);
+  const typed = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    const ta = s.querySelector('.sc-quick textarea');
+    return { value: ta ? ta.value : '(无评论卡)', focused: s.activeElement === ta, pageKeys: window.__pageKeys };
+  });
+  check('弹层里选完元素：评论卡输入框能直接打字',
+    typed.value === '弹层里的评论' && typed.focused === true, JSON.stringify(typed));
+  check('写评论时：键盘事件不漏给页面', typed.pageKeys === 0, `pageKeys=${typed.pageKeys}`);
+
+  /* 评论卡开着时，点页面上的按钮不能真的点到页面 */
+  await clickAt('#page-btn');
+  await sleep(150);
+  const afterBlockedClick = await page.evaluate(() => ({
+    pageClicks: window.__pageClicks,
+    quick: !!document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-quick'),
+  }));
+  check('写评论时：页面点击被屏蔽（页面按钮不触发、评论卡不丢）',
+    afterBlockedClick.pageClicks === 0 && afterBlockedClick.quick === true, JSON.stringify(afterBlockedClick));
+
+  await page.keyboard.press('Escape');        // 关掉评论卡（不提交评论，不影响后面的计数）
+  await sleep(150);
+  const afterEsc = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    return {
+      quick: !!s.querySelector('.sc-quick'),
+      popupOpen: !document.getElementById('dd-panel').hidden,
+      closes: window.__ddCloseCount,
+      blocking: document.documentElement.hasAttribute('data-selc-block'),
+    };
+  });
+  check('Esc：只关评论卡，不泄露给页面（弹层没被关）、屏蔽层撤掉',
+    afterEsc.quick === false && afterEsc.popupOpen === true &&
+    afterEsc.closes === 0 && afterEsc.blocking === false, JSON.stringify(afterEsc));
+  await page.keyboard.up('Alt');
+  await sleep(150);
+  check('松开 Alt：仍退出选择模式（不会残留拾取态）',
+    await page.evaluate(() => !document.documentElement.hasAttribute('data-selc-picker')) === true);
+  check('弹层全程未被我们的 UI 关掉',
+    await page.evaluate(() => !document.getElementById('dd-panel').hidden) === true);
+
+  /* --- 3.7 选择模式下按 Esc：只退拾取，不关页面弹层 --- */
+  await page.keyboard.down('Alt');
+  await sleep(150);
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  const escPicker = await page.evaluate(() => ({
+    picker: document.documentElement.hasAttribute('data-selc-picker'),
+    popupOpen: !document.getElementById('dd-panel').hidden,
+    closes: window.__ddCloseCount,
+  }));
+  check('选择模式下按 Esc：退拾取、不关页面弹层',
+    escPicker.picker === false && escPicker.popupOpen === true && escPicker.closes === 0, JSON.stringify(escPicker));
+  await page.keyboard.up('Alt');
+  await sleep(150);
+  await page.evaluate(() => { document.getElementById('dd-panel').hidden = true; });
+
+  /* --- 3.8 原生 dialog.showModal()：host 自动搬进 dialog，能标注、Esc 不关 dialog --- */
+  await page.locator('#open-dlg').click();
+  await sleep(200);
+  const adopted = await page.evaluate(() => {
+    const h = document.getElementById('selc-ext-host');
+    const dlg = document.getElementById('native-dlg');
+    return { inDialog: dlg.contains(h), open: dlg.open };
+  });
+  check('页面打开原生 <dialog>.showModal()：我们的 host 自动搬进 dialog',
+    adopted.inDialog === true && adopted.open === true, JSON.stringify(adopted));
+
+  await page.keyboard.down('Alt');
+  await sleep(150);
+  await moveAt('#dlg-btn');
+  await sleep(120);
+  await clickAt('#dlg-btn');
+  await sleep(300);
+  const dlgPick = await page.evaluate(() => ({
+    head: document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-quick-h')?.innerText || '',
+    open: document.getElementById('native-dlg').open,
+  }));
+  check('原生 dialog 里能正常拾取元素（评论卡 + dialog 仍在）',
+    /dialog 里的按钮/.test(dlgPick.head) && dlgPick.open === true, JSON.stringify(dlgPick));
+
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  const dlgEsc = await page.evaluate(() => ({
+    quick: !!document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-quick'),
+    open: document.getElementById('native-dlg').open,
+  }));
+  check('Esc 只关评论卡：原生 dialog 没被顺手关掉',
+    dlgEsc.quick === false && dlgEsc.open === true, JSON.stringify(dlgEsc));
+  await page.keyboard.up('Alt');
+  await sleep(150);
+
+  await page.evaluate(() => { document.getElementById('native-dlg').close(); });
+  await sleep(250);
+  check('dialog 关闭后：host 自动搬回 body',
+    await page.evaluate(() => document.getElementById('selc-ext-host').parentElement === document.body) === true);
+
+  /* --- 3.9 我们 UI 的点击不漏给页面的 document 捕获阶段监听 --- */
+  await page.evaluate(() => { window.__docCaptureClicks = 0; });
+  await pickBtn.click();
+  await sleep(150);
+  const pickAfterShield = await page.evaluate(() => document.documentElement.hasAttribute('data-selc-picker'));
+  await pickBtn.click();
+  await sleep(150);
+  const docCapture = await page.evaluate(() => ({
+    clicks: window.__docCaptureClicks,
+    picker: document.documentElement.hasAttribute('data-selc-picker'),
+  }));
+  check('控制条点击：页面 document 捕获监听一条也收不到（重放给 shadow 里自己的 handler）',
+    pickAfterShield === true && docCapture.picker === false && docCapture.clicks === 0,
+    JSON.stringify({ ...docCapture, pickAfterShield }));
+
+  /* --- 4. 「选择模式」 --- */
   await pickBtn.click();
   await sleep(200);
   check('选择模式开启：页面进入拾取态（cursor 切换属性）',
     await page.evaluate(() => document.documentElement.hasAttribute('data-selc-picker')) === true);
 
   /* --- 5. hover + 点选页面元素（#submit-btn） --- */
-  await page.locator('#submit-btn').hover();
+  await moveAt('#submit-btn');
   await sleep(150);
   const tipText = await page.evaluate(() => {
     const tip = document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-tip');
@@ -82,7 +252,20 @@ try {
   });
   check('选择模式：hover 出元素标签 + path', /button/.test(tipText), tipText.replace(/\n/g, ' | '));
 
-  await page.locator('#submit-btn').click();
+  await clickAt('#page-btn');     // 点的是页面按钮，但页面自己不应该收到任何点击
+  await sleep(300);
+  const afterPickPageBtn = await page.evaluate(() => ({
+    pageClicks: window.__pageClicks,
+    head: document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-quick-h')?.innerText || '',
+  }));
+  check('选择模式点页面按钮：页面自身 click 不触发（被屏蔽）、直接弹评论卡',
+    afterPickPageBtn.pageClicks === 0 && /页面按钮/.test(afterPickPageBtn.head),
+    JSON.stringify(afterPickPageBtn));
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  await pickBtn.click();          // 点选一次就退出了拾取，再开一次继续测
+  await sleep(150);
+  await clickAt('#submit-btn');
   await sleep(300);
   const quickHead = await page.evaluate(() => {
     const q = document.getElementById('selc-ext-host').shadowRoot.querySelector('.sc-quick');
@@ -182,6 +365,47 @@ try {
     return { markers: s ? s.querySelectorAll('.sc-marker').length : -1, cnt: s?.querySelector('.sc-ctl .cnt')?.textContent };
   });
   check('刷新页面：评论仍能按锚点找回', afterReload.markers === 1 && afterReload.cnt === '1', JSON.stringify(afterReload));
+
+  /* --- 13. 评论栏「清空」跟着 tab 走：当前页 → 清空本页；全部 → 清空全部 --- */
+  await sw.evaluate(async () => {
+    const r = await chrome.storage.local.get(['selc:v1']);
+    const v = r['selc:v1'] || { comments: [] };
+    v.comments.push({
+      id: 'c-foreign', route: 'https://other.example/x', page: '别页', label: 'div',
+      path: '#x', mark: '', tag: 'div', quote: '', text: '别的页面的评论', createdAt: Date.now(),
+    });
+    await chrome.storage.local.set({ 'selc:v1': v });
+    return v.comments.length;
+  });
+  await page.locator('.sc-ctl [data-act=panel]').click();
+  await sleep(400);
+  const panelTexts = () => page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    return {
+      clear: s.querySelector('#scCmtClear')?.textContent || '',
+      items: s.querySelectorAll('.sc-item').length,
+    };
+  });
+  const beforeClear = await panelTexts();
+  check('评论栏「当前页」tab：按钮是「清空本页」', beforeClear.clear === '清空本页', JSON.stringify(beforeClear));
+
+  await page.locator('.sc-tabs button[data-tab=all]').click();
+  await sleep(200);
+  const allTab = await panelTexts();
+  check('切到「全部」tab：按钮变成「清空全部」', allTab.clear === '清空全部', JSON.stringify(allTab));
+  await page.locator('#scCmtClear').click();
+  await sleep(300);
+  const afterClearAll = await sw.evaluate(async () => {
+    const r = await chrome.storage.local.get(['selc:v1']);
+    return (r['selc:v1']?.comments || []).length;
+  });
+  const afterClearUi = await page.evaluate(() => {
+    const s = document.getElementById('selc-ext-host').shadowRoot;
+    return { markers: s.querySelectorAll('.sc-marker').length, items: s.querySelectorAll('.sc-item').length };
+  });
+  check('「全部」tab 下清空：连其它页面的评论一起清掉',
+    afterClearAll === 0 && afterClearUi.markers === 0 && afterClearUi.items === 0,
+    JSON.stringify({ stored: afterClearAll, ...afterClearUi }));
 } catch (e) {
   console.error('💥 测试异常：', e);
   exitCode = 1;

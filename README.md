@@ -11,13 +11,16 @@
 ## 特性
 
 - 🎯 **选择模式**：类 Chrome DevTools 元素拾取，hover 显示标签 + `cssPath`，点一下就在元素旁弹出评论卡
+- ⌥ **按住 Alt 临时拾取**：不用点任何按钮，按住 `Alt`（macOS 的 Option）就是选择模式，松手退出 —— 专治「一点页面，弹层就关了」
+- 🪟 **不弄丢页面弹层**：我们自己的 UI 不外漏鼠标 / 键盘 / 焦点事件（window 捕获阶段拦截），也不抢页面焦点 —— 在开着下拉菜单、弹窗的页面上标注时，它们不会被「点到外面」或 `blur` 关掉，弹窗的**聚焦陷阱**也抢不走评论框的焦点
+- 🧱 **评论状态下屏蔽页面交互**：选择模式 / 评论卡开着时，一层全屏屏蔽层盖住整页 —— 页面收不到 hover、点击、键盘（`Esc` 只归我们，不再顺手把页面弹层/Modal 关掉）；写评论时滚轮也不滚页面
 - 💬 **划词评论**：拖选任意文字 → 浮出「复制 / 评论」工具条
 - 📍 **三级锚点**：`data-selc-m` 标记 → `cssPath` → 失效明说（不会乱指位置）
 - 🗂 **按页面归档**：评论存 `chrome.storage.local`，按完整 URL 分组，跨站跨页、清缓存不丢
 - 📋 **带上下文复制**：复制出来的文本自带页面 / 链接 / 元素 / path / 摘录 / 评论
 - 🛡 **零准入**：只申请 `activeTab` + `scripting` + `storage`，**不申请 `<all_urls>`**，装上不会自动跑在任何页面
 - 🧩 **样式隔离**：UI 全在 Shadow DOM 里，页面 CSS 进不来，我们也不污染页面
-- ⌨️ 快捷键 `Alt+Shift+C` 开 / 关（可在 `chrome://extensions/shortcuts` 改）
+- ⌨️ 快捷键 `Alt+Shift+C` 开 / 关（可在 `chrome://extensions/shortcuts` 改）；按住 `Alt` 临时进入选择模式
 
 ## 安装
 
@@ -33,12 +36,13 @@
 |---|---|
 | 点工具栏图标（或 `Alt+Shift+C`） | 在当前页**开启 / 关闭**；角标 `ON` 表示已开启；同一 tab 内跳转或刷新会自动保持开启 |
 | 右下角 🎯 选择模式 | 鼠标变十字，hover 出元素标签 + path，点一下即弹出评论卡 |
+| 按住 `Alt` / `Option` | 临时进入选择模式（不点任何按钮，所以页面弹层不会被关掉）；松开退出；按住期间按了别的键（如 Option+字母）会自动放弃 |
 | 拖选文字 | 选区上方浮出「⧉ 复制 / 💬 评论」 |
 | 提交评论 | 元素旁出现 💬 图标（多条带计数），点开就是就地评论卡：定位 / 复制 / 删除 |
 | 👁 图标 | 显示 / 隐藏评论图标 |
 | ⇕ 展开全部 | 一次展开 / 收起所有评论卡 |
-| 💬 评论栏 | 右侧抽屉：当前页 / 全部、定位 / 复制 / 删除、复制全部、清空本页 |
-| `Esc` | 退出选择模式 / 关评论卡 / 关面板 |
+| 💬 评论栏 | 右侧抽屉：当前页 / 全部、定位 / 复制 / 删除、复制全部；底部清空按钮跟着 tab 走 —— 「当前页」= 清空本页，「全部」= 清空全部 |
+| `Esc` | 退出选择模式 / 关评论卡 / 关面板 / 收起选区工具条 —— **只在我们真的消费时才拦**，不泄露给页面 |
 | ✕ | 关闭插件（当前 tab）；评论仍保存在存储里 |
 
 「复制」的输出长这样，贴给别人自带上下文：
@@ -52,6 +56,26 @@
 【评论】这个按钮文案不清楚，建议改成「发送意向单」
 ```
 
+## 评论状态下如何屏蔽页面交互（借鉴的业界做法）
+
+调研了两类主流实现：
+
+| 流派 | 代表 | 做法 | 取舍 |
+|---|---|---|---|
+| **截图标注** | Marker.io / BugHerd / Usersnap / Pastel | 先截图，再在截图上画框写字 —— 页面根本不参与交互 | 天然屏蔽一切，但拿到的是静态图，看不到页面后续状态 |
+| **实时 DOM 标注** | 开源扩展 [astralfragment/margin](https://github.com/astralfragment/margin)、Chrome DevTools 元素拾取 | 盖一层自己的覆盖层 + 在 window 捕获阶段拦事件 + 用 `elementsFromPoint` 反查页面元素 | 保留真实 DOM 锚点与实时状态，需要把「屏蔽」做细 |
+
+本项目是实时 DOM 流派，采用了 margin 里这几条经过实战的做法：
+
+1. **全屏屏蔽层**（Shadow DOM 里的 `.sc-blocker`，`pointer-events:auto`，z-index 低于我们自己的控制条 / 评论卡）—— 鼠标事件根本到不了页面元素，页面 CSS `:hover` 也不会触发。
+2. **`elementsFromPoint` 命中测试** —— 覆盖层盖在最上面时，`elementsFromPoint(x,y)` 仍会返回下层页面元素，过滤掉 host 就是真正被指的元素；不用把覆盖层藏起来再 `elementFromPoint`（那会闪烁且丢掉 hover 状态）。
+3. **window 捕获阶段 shield** —— `pointerdown/mousedown/mouseup/click/keydown/...` 在 window 捕获阶段 `stopImmediatePropagation()`（+ 必要的 `preventDefault()`），比页面挂在 `document` / 容器上的监听都早；我们自己 UI 里的事件在宿主冒泡阶段截住，不外漏。
+4. **Esc 语义**：只有「我们这层确实有东西要关」才消费 `Esc`（并 `preventDefault + stopPropagation`）—— 选择模式 → 评论卡 → 评论栏 → 选区工具条 → 选中锚点；页面自己的弹层该关就关，我们绝不顺手替它关。到最后一档（只是清锚点）时，如果页面有 `dialog:modal` / `:popover-open` / 全屏，或焦点在页面输入框里，`Esc` 让给页面。
+5. **原生 `<dialog>.showModal()` 适配**：modal dialog 打开时 dialog 外面的一切都是 `inert`，所以我们的 host 会**跟着搬进 dialog 里** —— 标注过程中页面才弹出的 dialog 也跟（`toggle` / `close` / `fullscreenchange` 事件 + 每次重算都 `adoptHost()`）；dialog 关了、host 被页面删了，也自动搬回 `body`。
+6. **window 捕获阶段 shield + shadow 内 replay**：`pointerdown/up`、`mousedown/up`、`click`、`dblclick`、`auxclick`、`contextmenu`、`touchstart/end` 在 window 捕获阶段就 `stopImmediatePropagation()`（页面挂在 document 捕获阶段的监听也看不到），然后往 deep target **重放一份非 `composed` 的事件副本**，让我们 shadow 里的按钮 handler 照常跑；`defaultPrevented` 也回传给原事件。
+7. **不抢页面输入框的键**：焦点在页面输入框里时，按住 `Alt` 只进入拾取而不 `preventDefault`，按住期间按下别的键会自动放弃拾取（不破坏 Option+字母 打字符）。
+8. 没用的：`inert` 属性 —— 给页面加 `inert` 会把正在聚焦的输入框 `blur` 掉，反而触发「blur 关弹层」，所以不用。
+
 ## 和「网页内嵌版」的差异
 
 | | 脚本内嵌版 | 插件版 |
@@ -60,6 +84,8 @@
 | 样式 | 注入 `<style>`，类名前缀 | **Shadow DOM**（双向隔离，页面 reset / `!important` 打不进来） |
 | 存储 | 页面 `localStorage` | `chrome.storage.local`（不跟站点抢存储，清缓存不丢，能跨页聚合） |
 | 页面标识 | `location.hash` | `location.href` + 路由轮询（任意站点都适用） |
+| 界面按钮的副作用 | 页面全局监听会收得到 | 事件不外漏、按钮不移焦 —— 页面弹层不会被标注操作关掉 |
+| 屏蔽页面交互 | 无 | 全屏屏蔽层 + window 捕获阶段拦截；`Esc` / 点击 / hover / 键盘都不漏给页面 |
 | 锚点 | 纯 `cssPath` | **三级**：`data-selc-m` 标记 → `cssPath` → 失效明说 |
 | hover 高亮 | 给元素加 class | 自家覆盖框（不碰页面元素的 class） |
 
@@ -98,7 +124,7 @@ sel-comment-extension/
 └── test/
     ├── package.json          # 只依赖 playwright-core
     ├── helper.mjs            # 找 Chrome for Testing + 启动带插件的上下文
-    ├── e2e.mjs               # 真实 Chrome E2E（19 项断言）
+    ├── e2e.mjs               # 真实 Chrome E2E（39 项断言）
     ├── smoke-real.mjs        # 任意 URL 的烟雾脚本
     ├── fixture.html          # 测试页
     └── screenshot*.png
@@ -106,7 +132,7 @@ sel-comment-extension/
 
 ## 验证
 
-### 自动化 E2E（真实 Chrome，19/19）
+### 自动化 E2E（真实 Chrome，39/39）
 
 ```bash
 cd test && npm i
@@ -124,6 +150,11 @@ node e2e.mjs
 | 存储 | 写入 `chrome.storage.local`；带 `mark + cssPath + 摘录` 三级锚点 |
 | 评论栏 | 当前页列出 1 条评论 |
 | 划词 | 选区上方浮出「复制 / 评论」工具条 |
+| 弹层保护 | 开着下拉（document mousedown/click 外部关闭 + 输入框 blur 关闭 + 聚焦陷阱 focusin 拉回焦点）：点控制条「选择模式」不关；按住 `Alt` 点选弹层里的元素，弹出评论卡、弹层仍在、**评论框能直接打字** |
+| 交互屏蔽 | 选择模式点页面按钮：页面 click 不触发、直接弹评论卡；写评论时点页面按钮无效、键盘不漏给页面；`Esc` 只关我们这层不关页面弹层（拾取态 / 评论卡两种都测） |
+| 原生 dialog | `showModal()` 后 host 自动搬进 dialog；能拾取 dialog 里的元素且 dialog 不被关；`Esc` 只关评论卡不关 dialog；dialog 关闭后 host 搬回 body |
+| 事件重放 | 点控制条时页面 `document` 捕获阶段的 click 监听一条也收不到，但控制条自己照常切换 |
+| 清空范围 | 「当前页」tab 按钮文案是清空本页；切到「全部」变成清空全部，点了连其它页面的评论一起清掉 |
 | 关闭 | host / 注入样式 / 拾取属性全撤干净；角标清空 |
 | 重开 + 刷新 | 评论从存储恢复、图标重新出现（锚点能找回） |
 
