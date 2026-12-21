@@ -1034,9 +1034,9 @@
       '<button data-tab="arch" title="历史归档（每次归档一条）">历史<i id="scArchCount"></i></button></div>' +
       '<div id="scCmtList"></div></div>' +
       '<div class="sc-ft">' +
-        '<button id="scCmtCopyAll" title="只复制，不归档">仅复制</button>' +
-        '<button id="scCmtCopyArchive" title="复制这一批评论，同时在「历史」里归档一份">复制全部并归档</button>' +
-        '<button id="scCmtArchive" title="只归档（按「复制全部」的口径生成文本），不复制">归档</button>' +
+        '<button id="scCmtCopyAll" title="只复制，不归档">复制全部</button>' +
+        '<button id="scCmtCopyArchive" title="复制这一批评论并归档（归档后评论从页面上移走）">复制全部并归档</button>' +
+        '<button id="scCmtArchive" title="只归档、不复制：按「复制全部」的口径存成文本文档，并把评论从页面上移走">归档</button>' +
         '<button id="scCmtClear" title="清空当前列表的评论">清空本页</button>' +
         '<button id="scCmtClearArch" title="清空所有历史归档">清空历史</button>' +
       '</div>';
@@ -1093,7 +1093,9 @@
     return items.map(commentToText).join('\n──────────\n');
   }
 
-  /* 归档：把当前这一批评论按复制口径生成文本 + 存一条记录（历史里可查） */
+  /* 归档 = 两件事一起做：
+     a) 把这一批评论按「复制全部」的口径生成文本文档，存一条归档（历史里可查）
+     b) 把这批评论从评论列表里移除 —— 页面上图标消失、「当前页 / 全部」里都不再出现，只留在历史里 */
   function pushArchive(items) {
     var rec = {
       id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -1105,12 +1107,15 @@
       text: batchText(items)
     };
     archives.push(rec);
+    var ids = {};
+    items.forEach(function (c) { ids[c.id] = true; });
+    comments = comments.filter(function (c) { return !ids[c.id]; });
     saveStore();
     refreshAll();
     return rec;
   }
 
-  /* 仅复制：不动归档 */
+  /* 复制全部：只复制，不动归档、不动评论 */
   function copyAllOnly() {
     var items = visibleList();
     if (!items.length) { toast('没有可复制的评论'); return; }
@@ -1118,12 +1123,12 @@
     toast('已复制 ' + items.length + ' 条评论（含上下文）');
   }
 
-  /* 归档：只归档，不复制 */
+  /* 归档：只归档，不复制（评论会从页面上移走） */
   function archiveOnly() {
     var items = visibleList();
     if (!items.length) { toast('没有可归档的评论'); return; }
     pushArchive(items);
-    toast('已归档 ' + items.length + ' 条评论（在「历史」里查看）');
+    toast('已归档 ' + items.length + ' 条评论（已移出页面，在「历史」里查看）');
   }
 
   /* 复制全部并归档：两个动作一起做 */
@@ -1132,7 +1137,7 @@
     if (!items.length) { toast('没有可复制 / 归档的评论'); return; }
     copyText(batchText(items));
     pushArchive(items);
-    toast('已复制并归档 ' + items.length + ' 条评论');
+    toast('已复制并归档 ' + items.length + ' 条评论（已移出页面）');
   }
 
   function clearArchives() {

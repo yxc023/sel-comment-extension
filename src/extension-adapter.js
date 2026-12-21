@@ -44,9 +44,10 @@
 
     onStoreChange: function (fn) {
       try {
+        /* 注意：chrome 事件要用 addListener(cb)；早先用 addEventListener('onChanged', cb) 是不生效的 */
         if (chrome && chrome.storage && chrome.storage.onChanged &&
-            typeof chrome.storage.onChanged.addEventListener === 'function') {
-          chrome.storage.onChanged.addEventListener(function (changes, area) {
+            typeof chrome.storage.onChanged.addListener === 'function') {
+          chrome.storage.onChanged.addListener(function (changes, area) {
             if (area !== 'local' || !changes[KEY]) return;
             fn(pack(changes[KEY].newValue));
           });
