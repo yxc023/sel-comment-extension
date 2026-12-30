@@ -32,6 +32,19 @@
 
 ### 安装
 
+#### 方式 A：从 Release 下载（不想 clone 仓库就用这个）
+
+1. 打开 [Releases](https://github.com/yxc023/sel-comment-extension/releases/latest)，下载 `sel-comment-extension.zip`
+   （稳定直链：<https://github.com/yxc023/sel-comment-extension/releases/latest/download/sel-comment-extension.zip>）
+2. 解压到一个固定目录（比如 `~/sel-comment-extension/`，**别解压完又删掉**，Chrome 是直接从该目录加载的；`manifest.json` 就在解压出来的根目录）
+3. 打开 `chrome://extensions` → 打开右上角「**开发者模式**」
+4. 点「**加载已解压的扩展程序**」→ 选上一步解压出来的目录（里面有 `manifest.json` 的那层）
+5. 工具栏出现 🟠 气泡图标（在拼图菜单里把它「固定」出来更方便）
+
+> 为什么不是 `.crx`：Chrome 稳定版会拦掉非商店来源的 `.crx` 安装，所以直接发解压目录的 zip，走「加载已解压的扩展程序」。
+
+#### 方式 B：从源码加载（改代码 / 开发时用）
+
 1. 打开 `chrome://extensions` → 打开右上角「**开发者模式**」
 2. 点「**加载已解压的扩展程序**」→ 选本仓库的 `extension/` 目录
 3. 工具栏出现 🟠 气泡图标（在拼图菜单里把它「固定」出来更方便）

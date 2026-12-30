@@ -1,0 +1,87 @@
+name: Release
+
+# 推送 v* tag 时自动打包 extension/ 并发布 GitHub Release；
+# 也可以在 Actions 页面手动触发（workflow_dispatch），填一个已存在的 tag。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（例如 v0.2.0，需已存在于仓库）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # tag push 时 github.ref 就是 refs/tags/vX.Y.Z；手动触发时按输入的 tag 取
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve tag and check manifest version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "::error::tag 必须以 v 开头（例如 v0.2.0），实际是 '$TAG'"; exit 1 ;;
+          esac
+          MANIFEST_VERSION=$(node -p "require('./extension/manifest.json').version")
+          if [ "v${MANIFEST_VERSION}" != "$TAG" ]; then
+            echo "::error::tag '$TAG' 与 extension/manifest.json 的 version '${MANIFEST_VERSION}' 不一致，请先同步版本号再发 tag"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${MANIFEST_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build extension bundle
+        run: node scripts/build.mjs
+
+      - name: Package extension/ as sel-comment-extension.zip
+        run: |
+          set -euo pipefail
+          rm -f sel-comment-extension.zip
+          # 在 extension/ 目录内打包，保证 manifest.json 直接位于 zip 根目录，不多套一层
+          (cd extension && zip -r -q ../sel-comment-extension.zip . -x '.*' -x '*/.*')
+          echo "--- zip contents ---"
+          unzip -l sel-comment-extension.zip
+          # 兜底校验：manifest.json 必须在根
+          unzip -Z1 sel-comment-extension.zip | grep -qx 'manifest.json' \
+            || { echo "::error::manifest.json 不在 zip 根目录"; exit 1; }
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" sel-comment-extension.zip --clobber
+          else
+            gh release create "$TAG" sel-comment-extension.zip \
+              --title "$TAG" \
+              --target "$(git rev-parse HEAD)" \
+              --generate-notes
+          fi
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
+          echo "Direct download: https://github.com/${{ github.repository }}/releases/latest/download/sel-comment-extension.zip"
